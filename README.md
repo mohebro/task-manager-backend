@@ -71,9 +71,9 @@ belongs to the user who created it — another user's tasks look like
 they do not exist at all (404).
 
 - `POST /tasks` — `{"title","description","status","assignee_id"}` → 201 with the task; `status` defaults to `backlog`, `assignee_id` may be left out; empty title or bad status give 400, an unknown assignee gives 400
-- `GET /tasks` — your tasks, oldest first → 200; `?status=doing` filters by one status, an invalid status gives 400
+- `GET /tasks` — your tasks, oldest first → 200; `?status=doing` filters by one status, an invalid status gives 400; `?limit=10&offset=20` pages through them (limit 1–100, default 50; offset default 0; a bad value gives 400)
 - `GET /tasks/:id` — one task → 200, or 404
-- `PATCH /tasks/:id` — only the fields you send change (`{"title","description","status","assignee_id","clear_assignee"}`) → 200, or 400/404
+- `PATCH /tasks/:id` — only the fields you send change (`{"title","description","status","assignee_id","clear_assignee"}`) → 200, or 400/404; an empty body is a 400, and `clear_assignee` together with `assignee_id` is a 400
 - `DELETE /tasks/:id` — removes the task → 204, no body, or 404
 
 Test with curl (after `docker compose up`, with a token from `/auth/register`):
@@ -101,11 +101,12 @@ Status moves `backlog` → `todo` → `doing` → `review` → `done`.
 ## API docs (Swagger)
 
 After `docker compose up`, open http://localhost:8080/swagger/index.html —
-all three auth endpoints are there, and `/auth/me` can be tried with the
-Authorize button (type `Bearer <token>`).
+all three auth endpoints and all five task endpoints are there, and
+`/auth/me` can be tried with the Authorize button (type `Bearer <token>`).
 
-Docs are generated from the annotations on `main` and the auth handlers.
-After changing an annotation, regenerate — never edit `docs/` by hand:
+Docs are generated from the annotations on `main` and the auth and
+task handlers. After changing an annotation, regenerate — never edit
+`docs/` by hand:
 
 ```bash
 go install github.com/swaggo/swag/cmd/swag@v1.16.4

@@ -123,12 +123,23 @@ func TestPostgresTaskRepository(t *testing.T) {
 	}
 
 	// List as another owner must not return the first owner's tasks.
-	others, err := tasks.ListByOwner(ctx, assignee.ID, "")
+	others, err := tasks.ListByOwner(ctx, assignee.ID, model.ListOptions{})
 	if err != nil {
 		t.Fatalf("list as other owner: %v", err)
 	}
 	if len(others) != 0 {
 		t.Fatalf("list as other owner: got %d tasks, want 0", len(others))
+	}
+
+	// A task naming an assignee that does not exist must be a 400
+	// at the API, not a raw foreign-key 500: the repository maps
+	// the 23503 failure to ErrAssigneeNotFound.
+	ghost := uuid.New()
+	if _, err := tasks.Create(ctx, &model.Task{
+		OwnerID: owner.ID, AssigneeID: &ghost,
+		Title: "Ghost assignee", Status: "backlog",
+	}); !errors.Is(err, repository.ErrAssigneeNotFound) {
+		t.Fatalf("create with unknown assignee: got %v, want ErrAssigneeNotFound", err)
 	}
 
 	if _, err := tasks.Create(ctx, &model.Task{
@@ -137,11 +148,11 @@ func TestPostgresTaskRepository(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create second task: %v", err)
 	}
-	all, err := tasks.ListByOwner(ctx, owner.ID, "")
+	all, err := tasks.ListByOwner(ctx, owner.ID, model.ListOptions{})
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list all: got %d, err %v", len(all), err)
 	}
-	doing, err := tasks.ListByOwner(ctx, owner.ID, "doing")
+	doing, err := tasks.ListByOwner(ctx, owner.ID, model.ListOptions{Status: "doing"})
 	if err != nil || len(doing) != 1 {
 		t.Fatalf("list doing: got %d, err %v", len(doing), err)
 	}
@@ -160,5 +171,26 @@ func TestPostgresTaskRepository(t *testing.T) {
 	}
 	if _, err := tasks.GetByID(ctx, owner.ID, created.ID); !errors.Is(err, repository.ErrTaskNotFound) {
 		t.Fatalf("get after delete: got %v, want ErrTaskNotFound", err)
+	}
+
+	// Two tasks with the exact same created_at must still come back
+	// in a stable order: id breaks the tie, so "oldest first" is
+	// deterministic. No other task is in status done at this point,
+	// so the filter returns exactly these two.
+	firstID := uuid.MustParse("33333333-3333-3333-3333-333333333333")
+	secondID := uuid.MustParse("44444444-4444-4444-4444-444444444444")
+	for _, id := range []uuid.UUID{secondID, firstID} {
+		if _, err := pool.Exec(ctx,
+			"INSERT INTO tasks (id, owner_id, title, status, created_at, updated_at) VALUES ($1, $2, $3, 'done', '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00')",
+			id, owner.ID, "Tie "+id.String()); err != nil {
+			t.Fatalf("insert tie task: %v", err)
+		}
+	}
+	tied, err := tasks.ListByOwner(ctx, owner.ID, model.ListOptions{Status: "done"})
+	if err != nil || len(tied) != 2 {
+		t.Fatalf("list tied: got %d, err %v", len(tied), err)
+	}
+	if tied[0].ID != firstID || tied[1].ID != secondID {
+		t.Fatalf("list tied: got %v then %v, want id order", tied[0].ID, tied[1].ID)
 	}
 }

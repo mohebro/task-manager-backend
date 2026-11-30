@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -17,7 +18,7 @@ import (
 type taskService interface {
 	Create(ctx context.Context, ownerID uuid.UUID, input model.CreateTaskInput) (*model.Task, error)
 	Get(ctx context.Context, ownerID, id uuid.UUID) (*model.Task, error)
-	List(ctx context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error)
+	List(ctx context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error)
 	Update(ctx context.Context, ownerID, id uuid.UUID, input model.UpdateTaskInput) (*model.Task, error)
 	Delete(ctx context.Context, ownerID, id uuid.UUID) error
 }
@@ -87,12 +88,16 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 
 // ListTasks returns the caller's tasks, oldest first.
 // ?status= filters by one status; an invalid status is a 400.
+// ?limit= caps the page (1-100, default 50) and ?offset= skips
+// rows (default 0); a non-numeric or out-of-range value is a 400.
 //
 // @Summary List my tasks
-// @Description Returns the caller's tasks, oldest first. Optional status filter.
+// @Description Returns the caller's tasks, oldest first. Optional status filter and pagination.
 // @Tags tasks
 // @Produce json
 // @Param status query string false "Status filter" Enums(backlog, todo, doing, review, done)
+// @Param limit query int false "Page size, 1-100 (default 50)"
+// @Param offset query int false "Rows to skip (default 0)"
 // @Success 200 {array} model.Task
 // @Failure 400 {object} handler.ErrorResponse
 // @Failure 401 {object} handler.ErrorResponse
@@ -103,7 +108,24 @@ func (h *TaskHandler) ListTasks(c *gin.Context) {
 	if !ok {
 		return
 	}
-	tasks, err := h.service.List(c.Request.Context(), ownerID, c.Query("status"))
+	opts := model.ListOptions{Status: c.Query("status")}
+	if raw := c.Query("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
+			return
+		}
+		opts.Limit = limit
+	}
+	if raw := c.Query("offset"); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid offset"})
+			return
+		}
+		opts.Offset = offset
+	}
+	tasks, err := h.service.List(c.Request.Context(), ownerID, opts)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -142,6 +164,8 @@ func (h *TaskHandler) GetTask(c *gin.Context) {
 }
 
 // UpdateTask changes only the fields that are set in the body.
+// An empty body is a 400, and clear_assignee together with
+// assignee_id is a 400.
 //
 // @Summary Update a task
 // @Description Changes only the fields set in the body. Send clear_assignee true to remove the assignee.
@@ -212,7 +236,10 @@ func (h *TaskHandler) writeError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
 	case errors.Is(err, service.ErrInvalidTaskTitle),
 		errors.Is(err, service.ErrInvalidTaskStatus),
-		errors.Is(err, service.ErrAssigneeNotFound):
+		errors.Is(err, service.ErrAssigneeNotFound),
+		errors.Is(err, service.ErrNothingToUpdate),
+		errors.Is(err, service.ErrConflictingAssignee),
+		errors.Is(err, service.ErrInvalidPagination):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	default:
 		// The exact error is always logged server-side with the

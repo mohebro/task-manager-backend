@@ -14,8 +14,11 @@ import (
 
 // fakeTaskRepo is an in-memory TaskRepository for service tests:
 // owner-scoped, no database needed to test validation and scoping.
+// lastListOpts records the options the last List call passed, so
+// tests can prove the service defaults and trims them.
 type fakeTaskRepo struct {
-	byOwner map[uuid.UUID]map[uuid.UUID]*model.Task
+	byOwner      map[uuid.UUID]map[uuid.UUID]*model.Task
+	lastListOpts model.ListOptions
 }
 
 func newFakeTaskRepo() *fakeTaskRepo {
@@ -41,10 +44,11 @@ func (f *fakeTaskRepo) GetByID(_ context.Context, ownerID, id uuid.UUID) (*model
 	return task, nil
 }
 
-func (f *fakeTaskRepo) ListByOwner(_ context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error) {
+func (f *fakeTaskRepo) ListByOwner(_ context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error) {
+	f.lastListOpts = opts
 	tasks := make([]*model.Task, 0)
 	for _, task := range f.byOwner[ownerID] {
-		if status == "" || task.Status == status {
+		if opts.Status == "" || task.Status == opts.Status {
 			tasks = append(tasks, task)
 		}
 	}
@@ -115,6 +119,15 @@ func TestTaskCreate(t *testing.T) {
 		t.Fatalf("create with assignee: got %+v", withAssignee)
 	}
 
+	// A status with spaces is trimmed, like the title is.
+	spaced, err := svc.Create(ctx, ownerID, model.CreateTaskInput{Title: "Spaced status", Status: " todo "})
+	if err != nil {
+		t.Fatalf("create with spaced status: %v", err)
+	}
+	if spaced.Status != model.StatusTodo {
+		t.Fatalf("status = %q, want todo (trimmed)", spaced.Status)
+	}
+
 	cases := []struct {
 		name  string
 		input model.CreateTaskInput
@@ -156,15 +169,15 @@ func TestTaskGetListUpdateDelete(t *testing.T) {
 		t.Fatalf("get unknown: got %v, want ErrTaskNotFound", err)
 	}
 
-	all, err := svc.List(ctx, ownerID, "")
+	all, err := svc.List(ctx, ownerID, model.ListOptions{})
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list all: got %d, err %v", len(all), err)
 	}
-	doing, err := svc.List(ctx, ownerID, model.StatusDoing)
+	doing, err := svc.List(ctx, ownerID, model.ListOptions{Status: model.StatusDoing})
 	if err != nil || len(doing) != 1 || doing[0].Title != "Two" {
 		t.Fatalf("list doing: got %d, err %v", len(doing), err)
 	}
-	if _, err := svc.List(ctx, ownerID, "blocked"); !errors.Is(err, ErrInvalidTaskStatus) {
+	if _, err := svc.List(ctx, ownerID, model.ListOptions{Status: "blocked"}); !errors.Is(err, ErrInvalidTaskStatus) {
 		t.Fatalf("list bad status: got %v, want ErrInvalidTaskStatus", err)
 	}
 
@@ -208,5 +221,75 @@ func TestTaskGetListUpdateDelete(t *testing.T) {
 	}
 	if _, err := svc.Get(ctx, ownerID, one.ID); !errors.Is(err, repository.ErrTaskNotFound) {
 		t.Fatalf("get after delete: got %v, want ErrTaskNotFound", err)
+	}
+}
+
+func TestTaskUpdateValidation(t *testing.T) {
+	svc, _, _, ownerID, assigneeID := testTaskService(t)
+	ctx := context.Background()
+
+	one, err := svc.Create(ctx, ownerID, model.CreateTaskInput{Title: "One"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// clear_assignee together with assignee_id is ambiguous: 400,
+	// not a silent win for clear.
+	if _, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{
+		ClearAssignee: true, AssigneeID: &assigneeID,
+	}); !errors.Is(err, ErrConflictingAssignee) {
+		t.Fatalf("clear + assignee: got %v, want ErrConflictingAssignee", err)
+	}
+
+	// An empty body changes nothing and must not reach the repo.
+	if _, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{}); !errors.Is(err, ErrNothingToUpdate) {
+		t.Fatalf("empty update: got %v, want ErrNothingToUpdate", err)
+	}
+
+	// A status with spaces is trimmed, like the title is.
+	spaced := " doing "
+	updated, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{Status: &spaced})
+	if err != nil {
+		t.Fatalf("update with spaced status: %v", err)
+	}
+	if updated.Status != model.StatusDoing {
+		t.Fatalf("status = %q, want doing (trimmed)", updated.Status)
+	}
+}
+
+func TestTaskListPagination(t *testing.T) {
+	svc, tasks, _, ownerID, _ := testTaskService(t)
+	ctx := context.Background()
+
+	// No limit asked: the default page size goes to the repo.
+	if _, err := svc.List(ctx, ownerID, model.ListOptions{}); err != nil {
+		t.Fatalf("list default: %v", err)
+	}
+	if tasks.lastListOpts.Limit != model.DefaultListLimit {
+		t.Fatalf("limit = %d, want default %d", tasks.lastListOpts.Limit, model.DefaultListLimit)
+	}
+
+	// A status with spaces is trimmed before it reaches the repo.
+	if _, err := svc.List(ctx, ownerID, model.ListOptions{Status: " todo "}); err != nil {
+		t.Fatalf("list spaced status: %v", err)
+	}
+	if tasks.lastListOpts.Status != model.StatusTodo {
+		t.Fatalf("status = %q, want todo (trimmed)", tasks.lastListOpts.Status)
+	}
+
+	cases := []struct {
+		name string
+		opts model.ListOptions
+	}{
+		{"limit over max", model.ListOptions{Limit: model.MaxListLimit + 1}},
+		{"negative limit", model.ListOptions{Limit: -1}},
+		{"negative offset", model.ListOptions{Offset: -1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.List(ctx, ownerID, tc.opts); !errors.Is(err, ErrInvalidPagination) {
+				t.Fatalf("got %v, want ErrInvalidPagination", err)
+			}
+		})
 	}
 }

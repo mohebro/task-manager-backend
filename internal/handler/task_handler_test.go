@@ -17,18 +17,21 @@ import (
 
 // fakeTaskService is a controllable taskService: each test sets what
 // Create/Get/List/Update/Delete return, so handler tests need no
-// database. It records the last owner id it was called with.
+// database. It records the last owner id it was called with, and
+// the last list options, so pagination tests can prove the handler
+// passed limit/offset through.
 type fakeTaskService struct {
-	createTask *model.Task
-	createErr  error
-	getTask    *model.Task
-	getErr     error
-	listTasks  []*model.Task
-	listErr    error
-	updateTask *model.Task
-	updateErr  error
-	deleteErr  error
-	lastOwner  uuid.UUID
+	createTask   *model.Task
+	createErr    error
+	getTask      *model.Task
+	getErr       error
+	listTasks    []*model.Task
+	listErr      error
+	updateTask   *model.Task
+	updateErr    error
+	deleteErr    error
+	lastOwner    uuid.UUID
+	lastListOpts model.ListOptions
 }
 
 func (f *fakeTaskService) Create(_ context.Context, ownerID uuid.UUID, _ model.CreateTaskInput) (*model.Task, error) {
@@ -41,8 +44,9 @@ func (f *fakeTaskService) Get(_ context.Context, ownerID, _ uuid.UUID) (*model.T
 	return f.getTask, f.getErr
 }
 
-func (f *fakeTaskService) List(_ context.Context, ownerID uuid.UUID, _ string) ([]*model.Task, error) {
+func (f *fakeTaskService) List(_ context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error) {
 	f.lastOwner = ownerID
+	f.lastListOpts = opts
 	return f.listTasks, f.listErr
 }
 
@@ -166,6 +170,45 @@ func TestListAndGetTask(t *testing.T) {
 		}
 	})
 
+	t.Run("pagination passes limit and offset through", func(t *testing.T) {
+		svc := &fakeTaskService{listTasks: []*model.Task{task}}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodGet, "/tasks?limit=10&offset=5", "", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if svc.lastListOpts.Limit != 10 || svc.lastListOpts.Offset != 5 {
+			t.Fatalf("opts = %+v, want limit 10 offset 5", svc.lastListOpts)
+		}
+	})
+
+	t.Run("non-numeric limit returns 400", func(t *testing.T) {
+		svc := &fakeTaskService{listTasks: []*model.Task{task}}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodGet, "/tasks?limit=abc", "", "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("limit over max returns 400", func(t *testing.T) {
+		svc := &fakeTaskService{listErr: service.ErrInvalidPagination}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodGet, "/tasks?limit=101", "", "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("negative offset returns 400", func(t *testing.T) {
+		svc := &fakeTaskService{listErr: service.ErrInvalidPagination}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodGet, "/tasks?offset=-1", "", "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+	})
+
 	t.Run("get returns 200", func(t *testing.T) {
 		svc := &fakeTaskService{getTask: task}
 		r := newTaskTestEngine(t, svc, false)
@@ -219,6 +262,24 @@ func TestUpdateAndDeleteTask(t *testing.T) {
 		svc := &fakeTaskService{updateErr: service.ErrInvalidTaskStatus}
 		r := newTaskTestEngine(t, svc, false)
 		w := doRequest(t, r, http.MethodPatch, "/tasks/22222222-2222-2222-2222-222222222222", `{"status":"blocked"}`, "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("update with clear and assignee returns 400", func(t *testing.T) {
+		svc := &fakeTaskService{updateErr: service.ErrConflictingAssignee}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodPatch, "/tasks/22222222-2222-2222-2222-222222222222", `{"clear_assignee":true,"assignee_id":"33333333-3333-3333-3333-333333333333"}`, "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("update with empty body returns 400", func(t *testing.T) {
+		svc := &fakeTaskService{updateErr: service.ErrNothingToUpdate}
+		r := newTaskTestEngine(t, svc, false)
+		w := doRequest(t, r, http.MethodPatch, "/tasks/22222222-2222-2222-2222-222222222222", `{}`, "good-token")
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
 		}

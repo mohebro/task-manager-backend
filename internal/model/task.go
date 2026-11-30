@@ -26,6 +26,22 @@ func ValidStatus(s string) bool {
 	}
 }
 
+// ListOptions controls GET /tasks: an optional status filter and
+// pagination. Limit 0 means the default; the service and the
+// repository both fill it in, so a bare ListOptions{} is valid.
+type ListOptions struct {
+	Status string
+	Limit  int
+	Offset int
+}
+
+// DefaultListLimit is the page size when the client asks for none;
+// MaxListLimit is the largest page a client may ask for.
+const (
+	DefaultListLimit = 50
+	MaxListLimit     = 100
+)
+
 // Task is one item of work. OwnerID is the user who created it;
 // every task operation is scoped to the owner. AssigneeID is the
 // team member doing the work, or nil when nobody is assigned yet.

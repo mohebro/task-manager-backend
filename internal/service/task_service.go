@@ -12,9 +12,12 @@ import (
 )
 
 var (
-	ErrInvalidTaskTitle  = errors.New("title is required")
-	ErrInvalidTaskStatus = errors.New("status must be backlog, todo, doing, review or done")
-	ErrAssigneeNotFound  = errors.New("assignee not found")
+	ErrInvalidTaskTitle    = errors.New("title is required")
+	ErrInvalidTaskStatus   = errors.New("status must be backlog, todo, doing, review or done")
+	ErrAssigneeNotFound    = repository.ErrAssigneeNotFound
+	ErrNothingToUpdate     = errors.New("nothing to update")
+	ErrConflictingAssignee = errors.New("clear_assignee and assignee_id cannot be set together")
+	ErrInvalidPagination   = errors.New("limit must be 1-100 and offset must be 0 or more")
 )
 
 // TaskService owns task validation and owner scoping.
@@ -36,7 +39,7 @@ func (s *TaskService) Create(ctx context.Context, ownerID uuid.UUID, input model
 	if title == "" {
 		return nil, ErrInvalidTaskTitle
 	}
-	status := input.Status
+	status := strings.TrimSpace(input.Status)
 	if status == "" {
 		status = model.StatusBacklog
 	}
@@ -61,12 +64,22 @@ func (s *TaskService) Get(ctx context.Context, ownerID, id uuid.UUID) (*model.Ta
 }
 
 // List returns the owner's tasks, oldest first. An empty status
-// lists all of them; any other status must be valid.
-func (s *TaskService) List(ctx context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error) {
-	if status != "" && !model.ValidStatus(status) {
+// lists all of them; any other status must be valid. Status is
+// trimmed like everywhere else, so "?status= todo" works. Limit 0
+// means the default page size; a limit over the max or a negative
+// offset is a 400.
+func (s *TaskService) List(ctx context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error) {
+	opts.Status = strings.TrimSpace(opts.Status)
+	if opts.Status != "" && !model.ValidStatus(opts.Status) {
 		return nil, ErrInvalidTaskStatus
 	}
-	return s.tasks.ListByOwner(ctx, ownerID, status)
+	if opts.Limit == 0 {
+		opts.Limit = model.DefaultListLimit
+	}
+	if opts.Limit < 0 || opts.Limit > model.MaxListLimit || opts.Offset < 0 {
+		return nil, ErrInvalidPagination
+	}
+	return s.tasks.ListByOwner(ctx, ownerID, opts)
 }
 
 // Update changes only the fields that are set. The task must
@@ -75,6 +88,17 @@ func (s *TaskService) Update(ctx context.Context, ownerID, id uuid.UUID, input m
 	task, err := s.tasks.GetByID(ctx, ownerID, id)
 	if err != nil {
 		return nil, err
+	}
+	// clear_assignee and assignee_id together are ambiguous: the
+	// old code silently let clear win, so refuse them instead.
+	if input.ClearAssignee && input.AssigneeID != nil {
+		return nil, ErrConflictingAssignee
+	}
+	// An empty body changes nothing, so it must not touch the
+	// database or bump updated_at.
+	if input.Title == nil && input.Description == nil && input.Status == nil &&
+		input.AssigneeID == nil && !input.ClearAssignee {
+		return nil, ErrNothingToUpdate
 	}
 	if input.Title != nil {
 		title := strings.TrimSpace(*input.Title)
@@ -87,10 +111,11 @@ func (s *TaskService) Update(ctx context.Context, ownerID, id uuid.UUID, input m
 		task.Description = strings.TrimSpace(*input.Description)
 	}
 	if input.Status != nil {
-		if !model.ValidStatus(*input.Status) {
+		status := strings.TrimSpace(*input.Status)
+		if !model.ValidStatus(status) {
 			return nil, ErrInvalidTaskStatus
 		}
-		task.Status = *input.Status
+		task.Status = status
 	}
 	if input.ClearAssignee {
 		task.AssigneeID = nil

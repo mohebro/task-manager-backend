@@ -78,7 +78,7 @@ func (f *fakeTaskService) Get(_ context.Context, _, _ uuid.UUID) (*model.Task, e
 	return f.task, nil
 }
 
-func (f *fakeTaskService) List(_ context.Context, _ uuid.UUID, _ string) ([]*model.Task, error) {
+func (f *fakeTaskService) List(_ context.Context, _ uuid.UUID, _ model.ListOptions) ([]*model.Task, error) {
 	return []*model.Task{f.task}, nil
 }
 

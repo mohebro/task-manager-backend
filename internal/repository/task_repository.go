@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mohebro/task-manager-backend/internal/model"
@@ -13,12 +15,18 @@ import (
 
 var ErrTaskNotFound = errors.New("task not found")
 
+// ErrAssigneeNotFound is returned when a task names an assignee
+// that does not exist: by Create when the foreign key fails (the
+// assignee was deleted after the service checked it), and by the
+// service when its own check finds no such user.
+var ErrAssigneeNotFound = errors.New("assignee not found")
+
 // TaskRepository stores tasks. Every method is scoped to the
 // owner: a task is only visible to the user who created it.
 type TaskRepository interface {
 	Create(ctx context.Context, task *model.Task) (*model.Task, error)
 	GetByID(ctx context.Context, ownerID, id uuid.UUID) (*model.Task, error)
-	ListByOwner(ctx context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error)
+	ListByOwner(ctx context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error)
 	Update(ctx context.Context, task *model.Task) (*model.Task, error)
 	Delete(ctx context.Context, ownerID, id uuid.UUID) error
 }
@@ -50,7 +58,26 @@ func (r *PostgresTaskRepository) Create(ctx context.Context, task *model.Task) (
 		"INSERT INTO tasks (owner_id, assignee_id, title, description, status) VALUES ($1, $2, $3, $4, $5) RETURNING "+taskColumns,
 		task.OwnerID, task.AssigneeID, task.Title, task.Description, task.Status,
 	)
-	return scanTask(row)
+	created, err := scanTask(row)
+	if err != nil {
+		// The service checks the assignee first, but the assignee
+		// can be deleted between that check and this insert. A
+		// foreign-key failure here is the assignee, not the owner:
+		// the owner is the authenticated caller and users cannot
+		// be deleted, so the owner key cannot fail this way.
+		if isForeignKeyViolation(err) {
+			return nil, ErrAssigneeNotFound
+		}
+		return nil, err
+	}
+	return created, nil
+}
+
+// isForeignKeyViolation reports a Postgres 23503 error, the same
+// errors.As pattern as isUniqueViolation in user_repository.go.
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
 func (r *PostgresTaskRepository) GetByID(ctx context.Context, ownerID, id uuid.UUID) (*model.Task, error) {
@@ -65,20 +92,22 @@ func (r *PostgresTaskRepository) GetByID(ctx context.Context, ownerID, id uuid.U
 	return task, err
 }
 
-func (r *PostgresTaskRepository) ListByOwner(ctx context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error) {
-	var rows pgx.Rows
-	var err error
-	if status == "" {
-		rows, err = r.pool.Query(ctx,
-			"SELECT "+taskColumns+" FROM tasks WHERE owner_id = $1 ORDER BY created_at ASC",
-			ownerID,
-		)
-	} else {
-		rows, err = r.pool.Query(ctx,
-			"SELECT "+taskColumns+" FROM tasks WHERE owner_id = $1 AND status = $2 ORDER BY created_at ASC",
-			ownerID, status,
-		)
+func (r *PostgresTaskRepository) ListByOwner(ctx context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error) {
+	if opts.Limit == 0 {
+		opts.Limit = model.DefaultListLimit
 	}
+	query := "SELECT " + taskColumns + " FROM tasks WHERE owner_id = $1"
+	args := []any{ownerID}
+	if opts.Status != "" {
+		query += " AND status = $2"
+		args = append(args, opts.Status)
+	}
+	// created_at alone is not a deterministic order: two tasks made
+	// in the same instant would come back in any order. id breaks
+	// the tie, so "oldest first" is stable.
+	query += fmt.Sprintf(" ORDER BY created_at ASC, id ASC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+	args = append(args, opts.Limit, opts.Offset)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

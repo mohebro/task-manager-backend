@@ -1,0 +1,129 @@
+# CI for task-manager-backend — runs the house checks on every
+# pull request to master and every push to master.
+#
+# Stages, in order:
+#   1. fmt   — gofmt must be clean (no files listed)
+#   2. vet   — go vet ./...
+#   3. build — go build ./... (every package, incl. cmd/server)
+#   4. test  — go test ./... with a real Postgres 18 service.
+#              Today's tests use fakes (PR 5: auth handler, middleware,
+#              config), so they pass without a DB — but the service is
+#              already wired up with DATABASE_URL / TEST_DATABASE_URL,
+#              so the real-Postgres integration test the repo still
+#              needs will run instead of skipping once it lands.
+#   5. migrate round-trip — up, down, up, with the same
+#              migrate/migrate image docker-compose uses. Proves DOWN
+#              restores the schema (UP+DOWN pairs, always).
+#              NOTE: this is golang-migrate, NOT Hamdast's custom CLI.
+#              Here `down` with no number rolls back ALL migrations
+#              (standard golang-migrate behaviour); Hamdast's
+#              `server migrate down` defaults to 1 step, so it needs
+#              `down 10`. Do not copy the 10 over here.
+#   6. docker — docker build of the Dockerfile (never built in CI yet).
+#
+# No secrets needed: only local-dev defaults
+# (taskmanager/taskmanager, sslmode=disable, a throwaway JWT secret
+# for the test run). GitHub runners can reach proxy.golang.org, but
+# GOPROXY/GOSUMDB match the Dockerfile defaults (Iran-safe) and are
+# harmless here.
+#
+# Add this file via the GitHub web UI at:
+#   .github/workflows/ci.yml
+# (the Muse GitHub App cannot push workflow files — 403.)
+#
+# Suggested order: merge PR 5 first, then add this file to master,
+# so PR 6 (tasks) is the first PR it checks automatically.
+
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+env:
+  GOPROXY: https://goproxy.io,direct
+  GOSUMDB: "off"
+
+jobs:
+  check:
+    name: fmt, vet, build, test, migrate
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: taskmanager
+          POSTGRES_PASSWORD: taskmanager
+          POSTGRES_DB: taskmanager
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable
+      TEST_DATABASE_URL: postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable
+      JWT_SECRET: ci-test-only-secret
+      APP_ENV: dev
+      LOG_LEVEL: info
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt (must be clean)
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "gofmt clean check failed — run: gofmt -w ."
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: migrate round-trip (up, down, up)
+        run: |
+          docker run --rm --network host \
+            -v "$PWD/migrations:/migrations:ro" \
+            migrate/migrate \
+            -path=/migrations \
+            -database="postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable" \
+            up
+          docker run --rm --network host \
+            -v "$PWD/migrations:/migrations:ro" \
+            migrate/migrate \
+            -path=/migrations \
+            -database="postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable" \
+            down
+          docker run --rm --network host \
+            -v "$PWD/migrations:/migrations:ro" \
+            migrate/migrate \
+            -path=/migrations \
+            -database="postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable" \
+            up
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t task-manager-backend .

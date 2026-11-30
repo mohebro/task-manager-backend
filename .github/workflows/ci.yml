@@ -15,8 +15,10 @@
 #              migrate/migrate image docker-compose uses. Proves DOWN
 #              restores the schema (UP+DOWN pairs, always).
 #              NOTE: this is golang-migrate, NOT Hamdast's custom CLI.
-#              Here `down` with no number rolls back ALL migrations
-#              (standard golang-migrate behaviour); Hamdast's
+#              Here `down` alone ASKS "Are you sure? [y/N]" and in
+#              non-interactive CI that defaults to No and fails with
+#              exit 1. The fix is `down -all` — that is the explicit
+#              "apply all down migrations" flag, no prompt. Hamdast's
 #              `server migrate down` defaults to 1 step, so it needs
 #              `down 10`. Do not copy the 10 over here.
 #   6. docker — docker build of the Dockerfile (never built in CI yet).
@@ -97,7 +99,7 @@ jobs:
       - name: go test
         run: go test ./...
 
-      - name: migrate round-trip (up, down, up)
+      - name: migrate round-trip (up, down -all, up)
         run: |
           docker run --rm --network host \
             -v "$PWD/migrations:/migrations:ro" \
@@ -110,7 +112,7 @@ jobs:
             migrate/migrate \
             -path=/migrations \
             -database="postgres://taskmanager:taskmanager@localhost:5432/taskmanager?sslmode=disable" \
-            down
+            down -all
           docker run --rm --network host \
             -v "$PWD/migrations:/migrations:ro" \
             migrate/migrate \

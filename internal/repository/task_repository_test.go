@@ -98,6 +98,39 @@ func TestPostgresTaskRepository(t *testing.T) {
 		t.Fatalf("get as other owner: got %v, want ErrTaskNotFound", err)
 	}
 
+	// Update and Delete as another owner must fail the same way,
+	// and leave the row untouched: the owner scoping lives in the
+	// SQL, so only a test against the real database proves it.
+	hacked := *created
+	hacked.OwnerID = assignee.ID
+	hacked.Title = "Hacked"
+	hacked.Status = "done"
+	if _, err := tasks.Update(ctx, &hacked); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("update as other owner: got %v, want ErrTaskNotFound", err)
+	}
+	unchanged, err := tasks.GetByID(ctx, owner.ID, created.ID)
+	if err != nil {
+		t.Fatalf("get after other-owner update: %v", err)
+	}
+	if unchanged.Title != "Write the API" || unchanged.Status != "doing" {
+		t.Fatalf("update as other owner changed the row: got %+v", unchanged)
+	}
+	if err := tasks.Delete(ctx, assignee.ID, created.ID); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("delete as other owner: got %v, want ErrTaskNotFound", err)
+	}
+	if _, err := tasks.GetByID(ctx, owner.ID, created.ID); err != nil {
+		t.Fatalf("get after other-owner delete: %v", err)
+	}
+
+	// List as another owner must not return the first owner's tasks.
+	others, err := tasks.ListByOwner(ctx, assignee.ID, "")
+	if err != nil {
+		t.Fatalf("list as other owner: %v", err)
+	}
+	if len(others) != 0 {
+		t.Fatalf("list as other owner: got %d tasks, want 0", len(others))
+	}
+
 	if _, err := tasks.Create(ctx, &model.Task{
 		OwnerID: owner.ID, AssigneeID: &assignee.ID,
 		Title: "Second", Status: "backlog",

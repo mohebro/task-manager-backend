@@ -192,6 +192,10 @@ func TestTaskGetListUpdateDelete(t *testing.T) {
 	if _, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{Status: &badStatus}); !errors.Is(err, ErrInvalidTaskStatus) {
 		t.Fatalf("update bad status: got %v, want ErrInvalidTaskStatus", err)
 	}
+	ghost := uuid.New()
+	if _, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{AssigneeID: &ghost}); !errors.Is(err, ErrAssigneeNotFound) {
+		t.Fatalf("update unknown assignee: got %v, want ErrAssigneeNotFound", err)
+	}
 	if _, err := svc.Update(ctx, otherID, one.ID, model.UpdateTaskInput{Title: &title}); !errors.Is(err, repository.ErrTaskNotFound) {
 		t.Fatalf("update as other owner: got %v, want ErrTaskNotFound", err)
 	}

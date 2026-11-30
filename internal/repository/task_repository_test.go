@@ -193,4 +193,23 @@ func TestPostgresTaskRepository(t *testing.T) {
 	if tied[0].ID != firstID || tied[1].ID != secondID {
 		t.Fatalf("list tied: got %v then %v, want id order", tied[0].ID, tied[1].ID)
 	}
+
+	// Update naming an assignee deleted after the task was made
+	// must map the 23503 failure to ErrAssigneeNotFound, same as
+	// Create: the assignee row is deleted directly, then the task
+	// is updated to name them again.
+	fkTask, err := tasks.Create(ctx, &model.Task{
+		OwnerID: owner.ID, AssigneeID: &assignee.ID,
+		Title: "FK update", Status: "backlog",
+	})
+	if err != nil {
+		t.Fatalf("create fk task: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM users WHERE id = $1", assignee.ID); err != nil {
+		t.Fatalf("delete assignee: %v", err)
+	}
+	fkTask.Title = "FK update renamed"
+	if _, err := tasks.Update(ctx, fkTask); !errors.Is(err, repository.ErrAssigneeNotFound) {
+		t.Fatalf("update with deleted assignee: got %v, want ErrAssigneeNotFound", err)
+	}
 }

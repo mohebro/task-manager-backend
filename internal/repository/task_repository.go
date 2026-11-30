@@ -135,6 +135,12 @@ func (r *PostgresTaskRepository) Update(ctx context.Context, task *model.Task) (
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTaskNotFound
 	}
+	// Same race as in Create: the assignee can be deleted
+	// between the service check and this update, so a
+	// foreign-key failure here is the assignee, not the owner.
+	if isForeignKeyViolation(err) {
+		return nil, ErrAssigneeNotFound
+	}
 	return updated, err
 }
 

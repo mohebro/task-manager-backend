@@ -2,9 +2,13 @@
 //
 // The handler tests build their own engine, so they never prove
 // that /tasks is actually behind AuthMiddleware in the router.
-// These tests go through router.New: if AuthMiddleware is removed
-// from the /tasks group, the no-token cases below stop returning
-// 401 — that is the point of this file.
+// These tests go through router.New. The with-token test below
+// is the real detector of a missing middleware: without it, a
+// request with a good token reaches the handler with no owner
+// in context, so taskOwnerID answers 401 instead of 201/200.
+// The no-token cases do not detect that on their own — they
+// still return 401 without the middleware, because the handler
+// itself rejects a request with no owner.
 package router_test
 
 import (

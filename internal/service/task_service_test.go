@@ -1,0 +1,208 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mohebro/task-manager-backend/internal/model"
+	"github.com/mohebro/task-manager-backend/internal/repository"
+)
+
+// fakeTaskRepo is an in-memory TaskRepository for service tests:
+// owner-scoped, no database needed to test validation and scoping.
+type fakeTaskRepo struct {
+	byOwner map[uuid.UUID]map[uuid.UUID]*model.Task
+}
+
+func newFakeTaskRepo() *fakeTaskRepo {
+	return &fakeTaskRepo{byOwner: map[uuid.UUID]map[uuid.UUID]*model.Task{}}
+}
+
+func (f *fakeTaskRepo) Create(_ context.Context, task *model.Task) (*model.Task, error) {
+	task.ID = uuid.New()
+	task.CreatedAt = time.Now()
+	task.UpdatedAt = time.Now()
+	if f.byOwner[task.OwnerID] == nil {
+		f.byOwner[task.OwnerID] = map[uuid.UUID]*model.Task{}
+	}
+	f.byOwner[task.OwnerID][task.ID] = task
+	return task, nil
+}
+
+func (f *fakeTaskRepo) GetByID(_ context.Context, ownerID, id uuid.UUID) (*model.Task, error) {
+	task, ok := f.byOwner[ownerID][id]
+	if !ok {
+		return nil, repository.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+func (f *fakeTaskRepo) ListByOwner(_ context.Context, ownerID uuid.UUID, status string) ([]*model.Task, error) {
+	tasks := make([]*model.Task, 0)
+	for _, task := range f.byOwner[ownerID] {
+		if status == "" || task.Status == status {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks, nil
+}
+
+func (f *fakeTaskRepo) Update(_ context.Context, task *model.Task) (*model.Task, error) {
+	if _, ok := f.byOwner[task.OwnerID][task.ID]; !ok {
+		return nil, repository.ErrTaskNotFound
+	}
+	task.UpdatedAt = time.Now()
+	f.byOwner[task.OwnerID][task.ID] = task
+	return task, nil
+}
+
+func (f *fakeTaskRepo) Delete(_ context.Context, ownerID, id uuid.UUID) error {
+	if _, ok := f.byOwner[ownerID][id]; !ok {
+		return repository.ErrTaskNotFound
+	}
+	delete(f.byOwner[ownerID], id)
+	return nil
+}
+
+func testTaskService(t *testing.T) (*TaskService, *fakeTaskRepo, *fakeUserRepo, uuid.UUID, uuid.UUID) {
+	t.Helper()
+	users := newFakeUserRepo()
+	owner := &model.User{Name: "Mohsen", Email: "mohsen@example.com", PasswordHash: "x"}
+	assignee := &model.User{Name: "Sara", Email: "sara@example.com", PasswordHash: "x"}
+	ctx := context.Background()
+	if _, err := users.Create(ctx, owner); err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	if _, err := users.Create(ctx, assignee); err != nil {
+		t.Fatalf("create assignee: %v", err)
+	}
+	tasks := newFakeTaskRepo()
+	return NewTaskService(tasks, users), tasks, users, owner.ID, assignee.ID
+}
+
+func TestTaskCreate(t *testing.T) {
+	svc, _, _, ownerID, assigneeID := testTaskService(t)
+	ctx := context.Background()
+
+	task, err := svc.Create(ctx, ownerID, model.CreateTaskInput{Title: "  Write the API  ", Description: "first task"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if task.Title != "Write the API" {
+		t.Fatalf("title = %q, want trimmed", task.Title)
+	}
+	if task.Status != model.StatusBacklog {
+		t.Fatalf("status = %q, want backlog by default", task.Status)
+	}
+	if task.OwnerID != ownerID {
+		t.Fatalf("owner = %v, want %v", task.OwnerID, ownerID)
+	}
+	if task.AssigneeID != nil {
+		t.Fatalf("assignee should be nil, got %v", task.AssigneeID)
+	}
+
+	withAssignee, err := svc.Create(ctx, ownerID, model.CreateTaskInput{
+		Title: "Review it", Status: model.StatusTodo, AssigneeID: &assigneeID,
+	})
+	if err != nil {
+		t.Fatalf("create with assignee: %v", err)
+	}
+	if withAssignee.Status != model.StatusTodo || *withAssignee.AssigneeID != assigneeID {
+		t.Fatalf("create with assignee: got %+v", withAssignee)
+	}
+
+	cases := []struct {
+		name  string
+		input model.CreateTaskInput
+		want  error
+	}{
+		{"empty title", model.CreateTaskInput{Title: "   "}, ErrInvalidTaskTitle},
+		{"bad status", model.CreateTaskInput{Title: "x", Status: "blocked"}, ErrInvalidTaskStatus},
+		{"unknown assignee", model.CreateTaskInput{Title: "x", AssigneeID: ptrUUID(uuid.New())}, ErrAssigneeNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.Create(ctx, ownerID, tc.input); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func ptrUUID(id uuid.UUID) *uuid.UUID { return &id }
+
+func TestTaskGetListUpdateDelete(t *testing.T) {
+	svc, _, _, ownerID, assigneeID := testTaskService(t)
+	ctx := context.Background()
+	otherID := uuid.New()
+
+	one, err := svc.Create(ctx, ownerID, model.CreateTaskInput{Title: "One"})
+	if err != nil {
+		t.Fatalf("create one: %v", err)
+	}
+	if _, err := svc.Create(ctx, ownerID, model.CreateTaskInput{Title: "Two", Status: model.StatusDoing}); err != nil {
+		t.Fatalf("create two: %v", err)
+	}
+
+	// Another owner's task looks like it does not exist.
+	if _, err := svc.Get(ctx, otherID, one.ID); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("get as other owner: got %v, want ErrTaskNotFound", err)
+	}
+	if _, err := svc.Get(ctx, ownerID, uuid.New()); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("get unknown: got %v, want ErrTaskNotFound", err)
+	}
+
+	all, err := svc.List(ctx, ownerID, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("list all: got %d, err %v", len(all), err)
+	}
+	doing, err := svc.List(ctx, ownerID, model.StatusDoing)
+	if err != nil || len(doing) != 1 || doing[0].Title != "Two" {
+		t.Fatalf("list doing: got %d, err %v", len(doing), err)
+	}
+	if _, err := svc.List(ctx, ownerID, "blocked"); !errors.Is(err, ErrInvalidTaskStatus) {
+		t.Fatalf("list bad status: got %v, want ErrInvalidTaskStatus", err)
+	}
+
+	title := "One, renamed"
+	status := model.StatusReview
+	updated, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{
+		Title: &title, Status: &status, AssigneeID: &assigneeID,
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Title != title || updated.Status != status || *updated.AssigneeID != assigneeID {
+		t.Fatalf("update: got %+v", updated)
+	}
+
+	cleared, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{ClearAssignee: true})
+	if err != nil {
+		t.Fatalf("clear assignee: %v", err)
+	}
+	if cleared.AssigneeID != nil {
+		t.Fatalf("assignee should be nil after clear, got %v", cleared.AssigneeID)
+	}
+
+	badStatus := "blocked"
+	if _, err := svc.Update(ctx, ownerID, one.ID, model.UpdateTaskInput{Status: &badStatus}); !errors.Is(err, ErrInvalidTaskStatus) {
+		t.Fatalf("update bad status: got %v, want ErrInvalidTaskStatus", err)
+	}
+	if _, err := svc.Update(ctx, otherID, one.ID, model.UpdateTaskInput{Title: &title}); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("update as other owner: got %v, want ErrTaskNotFound", err)
+	}
+
+	if err := svc.Delete(ctx, otherID, one.ID); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("delete as other owner: got %v, want ErrTaskNotFound", err)
+	}
+	if err := svc.Delete(ctx, ownerID, one.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := svc.Get(ctx, ownerID, one.ID); !errors.Is(err, repository.ErrTaskNotFound) {
+		t.Fatalf("get after delete: got %v, want ErrTaskNotFound", err)
+	}
+}

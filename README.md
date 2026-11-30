@@ -7,7 +7,9 @@ PR 2 adds the users migration and the User model.
 PR 3 adds auth: register, login and me with JWT.
 PR 4 adds Swagger docs for the auth endpoints.
 PR 5 adds structured logging and handler/middleware/config tests.
-Tasks, projects and comments come after that, one step at a time.
+PR 6 adds tasks: create, list, get, update and delete, all
+owner-scoped and behind JWT. Projects, comments and changelog
+come after that, one step at a time.
 
 ## Run locally
 
@@ -61,6 +63,40 @@ curl http://localhost:8080/auth/me
 The server refuses to start without `JWT_SECRET`. In Docker Compose a
 dev-only default is set; set a real `JWT_SECRET` in `.env` for anything
 beyond local testing.
+
+## Tasks
+
+All task routes need `Authorization: Bearer <token>`, and every task
+belongs to the user who created it — another user's tasks look like
+they do not exist at all (404).
+
+- `POST /tasks` — `{"title","description","status","assignee_id"}` → 201 with the task; `status` defaults to `backlog`, `assignee_id` may be left out; empty title or bad status give 400, an unknown assignee gives 400
+- `GET /tasks` — your tasks, oldest first → 200; `?status=doing` filters by one status, an invalid status gives 400
+- `GET /tasks/:id` — one task → 200, or 404
+- `PATCH /tasks/:id` — only the fields you send change (`{"title","description","status","assignee_id","clear_assignee"}`) → 200, or 400/404
+- `DELETE /tasks/:id` — removes the task → 204, no body, or 404
+
+Test with curl (after `docker compose up`, with a token from `/auth/register`):
+
+```bash
+curl -X POST http://localhost:8080/tasks \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Write the API","status":"todo"}'
+# copy the task id, then:
+curl http://localhost:8080/tasks -H 'Authorization: Bearer <token>'
+curl http://localhost:8080/tasks/<id> -H 'Authorization: Bearer <token>'
+curl -X PATCH http://localhost:8080/tasks/<id> \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"doing"}'
+curl -X DELETE http://localhost:8080/tasks/<id> \
+  -H 'Authorization: Bearer <token>'
+# and without a token it must be 401:
+curl http://localhost:8080/tasks
+```
+
+Status moves `backlog` → `todo` → `doing` → `review` → `done`.
 
 ## API docs (Swagger)
 
@@ -121,6 +157,7 @@ docker compose logs -f app
 ## Endpoints
 
 - `GET /health` — `{"status":"ok"}`
+- `POST /tasks`, `GET /tasks`, `GET /tasks/:id`, `PATCH /tasks/:id`, `DELETE /tasks/:id` — see Tasks above
 
 ## Checks
 

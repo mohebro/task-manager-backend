@@ -76,7 +76,11 @@ func main() {
 	authService := service.NewAuthService(users, cfg.JWTSecret, cfg.JWTTTL)
 	authHandler := handler.NewAuthHandler(authService, users, logger, cfg.AppEnv == "dev")
 
-	engine := router.New(authHandler, logger)
+	tasks := repository.NewPostgresTaskRepository(pool)
+	taskService := service.NewTaskService(tasks, users)
+	taskHandler := handler.NewTaskHandler(taskService, logger, cfg.AppEnv == "dev")
+
+	engine := router.New(authHandler, taskHandler, logger)
 	logger.Info("listening", "port", cfg.HTTPPort, "env", cfg.AppEnv)
 	if err := engine.Run(":" + cfg.HTTPPort); err != nil {
 		logger.Error("server failed", "error", err.Error())

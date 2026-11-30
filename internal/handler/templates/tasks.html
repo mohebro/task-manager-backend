@@ -1,0 +1,49 @@
+{{define "title"}}Task Manager — Tasks{{end}}
+{{define "content"}}
+<h1>Tasks</h1>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+
+<form action="/tasks/new" method="post">
+  <label>Title
+    <input type="text" name="title" value="{{.FormTitle}}" required>
+  </label>
+  <label>Status
+    <select name="status">
+      {{range .Statuses}}
+      <option value="{{.}}" {{if eq $.FormStatus .}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label>Assignee user id (optional)
+    <input type="text" name="assignee_id" value="{{.FormAssignee}}" placeholder="00000000-0000-0000-0000-000000000000">
+  </label>
+  <button type="submit">Add task</button>
+</form>
+
+<form action="/" method="get" class="filter-form">
+  <label>Status
+    <select name="status">
+      <option value="" {{if eq .Status ""}}selected{{end}}>all</option>
+      {{range .Statuses}}
+      <option value="{{.}}" {{if eq $.Status .}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+
+{{if .Tasks}}
+<ul>
+{{range .Tasks}}
+  <li><strong>{{.Title}}</strong> — {{.Status}} — {{formatTime .CreatedAt}}{{if .Description}}<p>{{.Description}}</p>{{end}}</li>
+{{end}}
+</ul>
+{{else}}
+<p>No tasks yet.</p>
+{{end}}
+
+<p class="pager">
+  {{if .HasPrev}}<a href="/?status={{.Status}}&amp;limit={{.Limit}}&amp;offset={{.PrevOff}}">← Previous</a>{{end}}
+  {{if .HasNext}}<a href="/?status={{.Status}}&amp;limit={{.Limit}}&amp;offset={{.NextOff}}">Next →</a>{{end}}
+</p>
+{{end}}

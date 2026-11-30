@@ -1,0 +1,32 @@
+{{define "base"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{block "title" .}}Task Manager{{end}}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="site-header">
+  <a class="brand" href="/">Task Manager</a>
+  <nav aria-label="Main navigation">
+    <a href="/">Tasks</a>
+    {{if .LoggedIn}}
+    <form class="logout-form" action="/logout" method="post">
+      <button type="submit" class="link-button">Log out</button>
+    </form>
+    {{else}}
+    <a href="/login">Log in</a>
+    {{end}}
+  </nav>
+</header>
+<main class="site-main">
+  {{block "content" .}}{{end}}
+</main>
+<footer class="site-footer">
+  <p>Task Manager — your team's tasks, in the browser.</p>
+</footer>
+</body>
+</html>
+{{end}}

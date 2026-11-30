@@ -86,6 +86,29 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 	c.JSON(http.StatusCreated, task)
 }
 
+// parseListOptions reads ?status=, ?limit= and ?offset= the way
+// GET /tasks does. It returns an error on a bad value instead of
+// answering itself, so the JSON handler and the web list page share
+// one parser and each renders the error in its own format.
+func parseListOptions(c *gin.Context) (model.ListOptions, error) {
+	opts := model.ListOptions{Status: c.Query("status")}
+	if raw := c.Query("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil {
+			return opts, errors.New("invalid limit")
+		}
+		opts.Limit = limit
+	}
+	if raw := c.Query("offset"); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil {
+			return opts, errors.New("invalid offset")
+		}
+		opts.Offset = offset
+	}
+	return opts, nil
+}
+
 // ListTasks returns the caller's tasks, oldest first.
 // ?status= filters by one status; an invalid status is a 400.
 // ?limit= caps the page (1-100, default 50) and ?offset= skips
@@ -108,22 +131,10 @@ func (h *TaskHandler) ListTasks(c *gin.Context) {
 	if !ok {
 		return
 	}
-	opts := model.ListOptions{Status: c.Query("status")}
-	if raw := c.Query("limit"); raw != "" {
-		limit, err := strconv.Atoi(raw)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
-			return
-		}
-		opts.Limit = limit
-	}
-	if raw := c.Query("offset"); raw != "" {
-		offset, err := strconv.Atoi(raw)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid offset"})
-			return
-		}
-		opts.Offset = offset
+	opts, err := parseListOptions(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	tasks, err := h.service.List(c.Request.Context(), ownerID, opts)
 	if err != nil {

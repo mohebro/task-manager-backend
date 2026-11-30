@@ -23,6 +23,7 @@ import (
 type fakeTaskService struct {
 	createTask   *model.Task
 	createErr    error
+	createInput  model.CreateTaskInput
 	getTask      *model.Task
 	getErr       error
 	listTasks    []*model.Task
@@ -34,8 +35,9 @@ type fakeTaskService struct {
 	lastListOpts model.ListOptions
 }
 
-func (f *fakeTaskService) Create(_ context.Context, ownerID uuid.UUID, _ model.CreateTaskInput) (*model.Task, error) {
+func (f *fakeTaskService) Create(_ context.Context, ownerID uuid.UUID, input model.CreateTaskInput) (*model.Task, error) {
 	f.lastOwner = ownerID
+	f.createInput = input
 	return f.createTask, f.createErr
 }
 

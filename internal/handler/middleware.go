@@ -70,6 +70,36 @@ func AuthMiddleware(parseToken func(string) (uuid.UUID, error)) gin.HandlerFunc 
 	}
 }
 
+// webTokenCookie is the cookie that carries the JWT for the web
+// pages. The API never reads it — API clients keep sending the
+// Authorization header, untouched.
+const webTokenCookie = "task_manager_token"
+
+// CookieAuthMiddleware is the web twin of AuthMiddleware: it reads
+// the JWT from the task_manager_token cookie instead of the
+// Authorization header, and sends a browser without (or with a bad)
+// cookie to /login instead of answering 401 JSON. It sets the same
+// user id in the request context, so handlers that read
+// UserIDFromContext work unchanged.
+func CookieAuthMiddleware(parseToken func(string) (uuid.UUID, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		token, err := c.Cookie(webTokenCookie)
+		if err != nil || token == "" {
+			c.Redirect(http.StatusSeeOther, "/login")
+			c.Abort()
+			return
+		}
+		userID, err := parseToken(token)
+		if err != nil {
+			c.Redirect(http.StatusSeeOther, "/login")
+			c.Abort()
+			return
+		}
+		c.Set(string(userIDKey), userID)
+		c.Next()
+	}
+}
+
 // UserIDFromContext returns the authenticated user id set by AuthMiddleware.
 func UserIDFromContext(c *gin.Context) (uuid.UUID, bool) {
 	value, ok := c.Get(string(userIDKey))

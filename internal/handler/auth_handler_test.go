@@ -68,6 +68,14 @@ func (f *fakeUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, er
 	return user, nil
 }
 
+func (f *fakeUserRepo) ListByEmailDomain(_ context.Context, _ string) ([]*model.User, error) {
+	return nil, nil
+}
+
+func (f *fakeUserRepo) Delete(_ context.Context, _ uuid.UUID) error {
+	return repository.ErrUserNotFound
+}
+
 func testUser() *model.User {
 	return &model.User{
 		ID:        uuid.MustParse("11111111-1111-1111-1111-111111111111"),

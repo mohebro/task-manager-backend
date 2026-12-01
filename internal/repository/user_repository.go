@@ -21,6 +21,14 @@ type UserRepository interface {
 	Create(ctx context.Context, user *model.User) (*model.User, error)
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.User, error)
+	// ListByEmailDomain returns every user whose email ends with
+	// "@"+domain, oldest email first. It exists for the dev seed
+	// command, which finds (and removes) the test.local users.
+	ListByEmailDomain(ctx context.Context, domain string) ([]*model.User, error)
+	// Delete removes one user by id. There is no API delete for
+	// users; only the dev unseed command uses this, so seeded
+	// test users can be removed again.
+	Delete(ctx context.Context, id uuid.UUID) error
 }
 
 type PostgresUserRepository struct {
@@ -82,6 +90,43 @@ func (r *PostgresUserRepository) GetByID(ctx context.Context, id uuid.UUID) (*mo
 		return nil, ErrUserNotFound
 	}
 	return user, err
+}
+
+func (r *PostgresUserRepository) ListByEmailDomain(ctx context.Context, domain string) ([]*model.User, error) {
+	rows, err := r.pool.Query(ctx,
+		"SELECT "+userColumns+" FROM users WHERE email LIKE '%@' || $1 ORDER BY email ASC",
+		domain,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	users := make([]*model.User, 0)
+	for rows.Next() {
+		user, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return users, nil
+}
+
+func (r *PostgresUserRepository) Delete(ctx context.Context, id uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx,
+		"DELETE FROM users WHERE id = $1",
+		id,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }
 
 func isUniqueViolation(err error) bool {

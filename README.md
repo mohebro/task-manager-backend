@@ -10,6 +10,9 @@ PR 5 adds structured logging and handler/middleware/config tests.
 PR 6 adds tasks: create, list, get, update and delete, all
 owner-scoped and behind JWT. Projects, comments and changelog
 come after that, one step at a time.
+PR 7 adds the web UI, stage 1: a login page and a tasks list page,
+server-rendered Go templates in the same style as Hamdast's web
+app. Task detail/edit/delete pages come in later PRs.
 PR 8 adds a dev-only seed/unseed command for test data
 (three fake users and six tasks), plus two user-repository
 methods it needs (list by email domain, delete by id).
@@ -100,6 +103,42 @@ curl http://localhost:8080/tasks
 ```
 
 Status moves `backlog` → `todo` → `doing` → `review` → `done`.
+
+## Web UI
+
+Server-rendered pages (Go templates, Hamdast style) for the
+browser — no JavaScript, no separate frontend. Stage 1 is login
+plus the tasks list; task detail/edit/delete pages come later.
+
+- `GET /login` — the login form; already logged in goes to `/`
+- `POST /login` — signs in through the same auth service as the
+  JSON login, and sets the JWT in the HttpOnly
+  `task_manager_token` cookie (lives as long as the token,
+  24 hours by default). A wrong email or password re-renders the
+  page with a 401 and sets no cookie.
+- `POST /logout` — clears the cookie, back to `/login`
+- `GET /` — your tasks, oldest first, with the create-task form
+  (title + status, assignee user id optional) on the same page;
+  `?status=` filters, `?limit=&offset=` pages, the same as
+  `GET /tasks`. Without a valid cookie it redirects to `/login`.
+- `POST /tasks/new` — creates the task from the form, then
+  redirects to `/`. A validation error re-renders the list with
+  the error and the submitted values kept.
+
+The JSON API is untouched: it still takes `Authorization: Bearer
+<token>` and never reads the cookie. The cookie has no `Secure`
+flag yet — local dev runs over plain HTTP; set it when the app
+runs behind TLS.
+
+Try it after `docker compose up` (register first through the
+API, then open http://localhost:8080/ and log in):
+
+```bash
+curl -X POST http://localhost:8080/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Mohsen","email":"mohsen@example.com","password":"password123"}'
+# open http://localhost:8080/ in the browser and log in
+```
 
 ## Seed data (dev only)
 

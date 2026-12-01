@@ -76,8 +76,11 @@ func main() {
 
 	users := repository.NewPostgresUserRepository(pool)
 	authService := service.NewAuthService(users, cfg.JWTSecret, cfg.JWTTTL)
+	authHandler := handler.NewAuthHandler(authService, users, logger, cfg.AppEnv == "dev")
+
 	tasks := repository.NewPostgresTaskRepository(pool)
 	taskService := service.NewTaskService(tasks, users)
+	taskHandler := handler.NewTaskHandler(taskService, logger, cfg.AppEnv == "dev")
 
 	// `server seed` / `server unseed` are dev-only commands for
 	// test data (see internal/seed). They run instead of the
@@ -93,10 +96,11 @@ func main() {
 		}
 	}
 
-	authHandler := handler.NewAuthHandler(authService, users, logger, cfg.AppEnv == "dev")
-	taskHandler := handler.NewTaskHandler(taskService, logger, cfg.AppEnv == "dev")
+	// The web pages reuse the same services as the JSON API, so a
+	// web login and an API login sign the same token.
+	webHandler := handler.NewWebHandler(authService, taskService, logger, cfg.AppEnv == "dev", cfg.JWTTTL)
 
-	engine := router.New(authHandler, taskHandler, logger)
+	engine := router.New(authHandler, taskHandler, webHandler, logger)
 	logger.Info("listening", "port", cfg.HTTPPort, "env", cfg.AppEnv)
 	if err := engine.Run(":" + cfg.HTTPPort); err != nil {
 		logger.Error("server failed", "error", err.Error())

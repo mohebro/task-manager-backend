@@ -19,8 +19,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -29,13 +31,17 @@ import (
 	"github.com/mohebro/task-manager-backend/internal/model"
 	"github.com/mohebro/task-manager-backend/internal/repository"
 	"github.com/mohebro/task-manager-backend/internal/router"
+	"github.com/mohebro/task-manager-backend/internal/service"
 )
 
 // fakeAuthService only needs ParseToken for these tests: the
 // middleware calls it for a request with a token, never for one
-// without. Register and Login are never called here.
+// without. Register is never called here. Login is called by the
+// web login form.
 type fakeAuthService struct {
-	ownerID uuid.UUID
+	ownerID    uuid.UUID
+	loginToken string
+	loginErr   error
 }
 
 func (f *fakeAuthService) Register(_ context.Context, _ model.RegisterInput) (*model.User, string, error) {
@@ -43,7 +49,10 @@ func (f *fakeAuthService) Register(_ context.Context, _ model.RegisterInput) (*m
 }
 
 func (f *fakeAuthService) Login(_ context.Context, _ model.LoginInput) (*model.User, string, error) {
-	return nil, "", errors.New("unused")
+	if f.loginErr != nil {
+		return nil, "", f.loginErr
+	}
+	return nil, f.loginToken, nil
 }
 
 func (f *fakeAuthService) ParseToken(token string) (uuid.UUID, error) {
@@ -104,10 +113,19 @@ func (f *fakeTaskService) Delete(_ context.Context, _, _ uuid.UUID) error {
 
 func newTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
+	return newTestRouterWithLogin(t, "good-token", nil)
+}
+
+// newTestRouterWithLogin builds the real router with a fake auth
+// service whose Login returns loginToken (or loginErr). The web
+// login sets that token in the cookie, and ParseToken accepts it.
+func newTestRouterWithLogin(t *testing.T, loginToken string, loginErr error) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ownerID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
-	auth := handler.NewAuthHandler(&fakeAuthService{ownerID: ownerID}, &fakeUserRepo{}, logger, false)
+	authSvc := &fakeAuthService{ownerID: ownerID, loginToken: loginToken, loginErr: loginErr}
+	auth := handler.NewAuthHandler(authSvc, &fakeUserRepo{}, logger, false)
 	task := &model.Task{
 		ID:      uuid.MustParse("22222222-2222-2222-2222-222222222222"),
 		OwnerID: ownerID,
@@ -115,7 +133,8 @@ func newTestRouter(t *testing.T) *gin.Engine {
 		Status:  model.StatusBacklog,
 	}
 	tasks := handler.NewTaskHandler(&fakeTaskService{task: task}, logger, false)
-	return router.New(auth, tasks, logger)
+	web := handler.NewWebHandler(authSvc, &fakeTaskService{task: task}, logger, false, time.Hour)
+	return router.New(auth, tasks, web, logger)
 }
 
 func doRouterRequest(t *testing.T, r *gin.Engine, method, path, body, token string) *httptest.ResponseRecorder {
@@ -186,5 +205,95 @@ func TestRouterTasksWithToken(t *testing.T) {
 	}
 	if len(listed) != 1 {
 		t.Fatalf("list len = %d, want 1", len(listed))
+	}
+}
+
+// The web pages use the login cookie, not the Bearer header.
+// webTokenCookie is unexported in the handler package, so these
+// tests use its literal name: "task_manager_token".
+const routerTestCookie = "task_manager_token"
+
+func doRouterWebRequest(t *testing.T, r *gin.Engine, method, path string, form url.Values, cookie string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if form != nil {
+		reader = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: routerTestCookie, Value: cookie})
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestRouterWebListRedirectsWithoutCookie(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterWebRequest(t, r, http.MethodGet, "/", nil, "")
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "/login" {
+		t.Fatalf("location = %q, want /login", loc)
+	}
+}
+
+func TestRouterWebListWithCookie(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterWebRequest(t, r, http.MethodGet, "/", nil, "good-token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Write the API") {
+		t.Fatalf("list page has no task title: %s", w.Body.String())
+	}
+}
+
+func TestRouterWebLoginSetsCookie(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterWebRequest(t, r, http.MethodPost, "/login", url.Values{
+		"email":    {"mohsen@example.com"},
+		"password": {"password123"},
+	}, "")
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "/" {
+		t.Fatalf("location = %q, want /", loc)
+	}
+	if cookie := w.Header().Get("Set-Cookie"); !strings.Contains(cookie, routerTestCookie+"=good-token") {
+		t.Fatalf("want login cookie with good-token, got %q", cookie)
+	}
+}
+
+func TestRouterWebLoginBadCredentialsSetsNoCookie(t *testing.T) {
+	r := newTestRouterWithLogin(t, "", service.ErrInvalidCredentials)
+	w := doRouterWebRequest(t, r, http.MethodPost, "/login", url.Values{
+		"email":    {"mohsen@example.com"},
+		"password": {"wrong"},
+	}, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (body %s)", w.Code, w.Body.String())
+	}
+	if cookie := w.Header().Get("Set-Cookie"); cookie != "" {
+		t.Fatalf("bad login must set no cookie, got %q", cookie)
+	}
+}
+
+func TestRouterWebCreateTask(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterWebRequest(t, r, http.MethodPost, "/tasks/new", url.Values{
+		"title":  {"Write the API"},
+		"status": {"todo"},
+	}, "good-token")
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "/" {
+		t.Fatalf("location = %q, want /", loc)
 	}
 }

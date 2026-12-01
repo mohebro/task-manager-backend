@@ -23,23 +23,26 @@ var errBoom = errors.New("db exploded")
 
 // fakeAuthService is a controllable authService: each test sets what
 // Register/Login/ParseToken return, so handler tests need no bcrypt,
-// no JWT and no database.
+// no JWT and no database. Login records the input it received, so
+// tests can prove the handler passes the form values through.
 type fakeAuthService struct {
-	registerUser  *model.User
-	registerToken string
-	registerErr   error
-	loginUser     *model.User
-	loginToken    string
-	loginErr      error
-	parseID       uuid.UUID
-	parseErr      error
+	registerUser   *model.User
+	registerToken  string
+	registerErr    error
+	loginUser      *model.User
+	loginToken     string
+	loginErr       error
+	lastLoginInput model.LoginInput
+	parseID        uuid.UUID
+	parseErr       error
 }
 
 func (f *fakeAuthService) Register(_ context.Context, _ model.RegisterInput) (*model.User, string, error) {
 	return f.registerUser, f.registerToken, f.registerErr
 }
 
-func (f *fakeAuthService) Login(_ context.Context, _ model.LoginInput) (*model.User, string, error) {
+func (f *fakeAuthService) Login(_ context.Context, input model.LoginInput) (*model.User, string, error) {
+	f.lastLoginInput = input
 	return f.loginUser, f.loginToken, f.loginErr
 }
 

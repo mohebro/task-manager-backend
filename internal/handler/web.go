@@ -117,7 +117,11 @@ type errorData struct {
 
 func (h *WebHandler) renderError(c *gin.Context, err error) {
 	status, msg := h.webFailure(c, err)
-	h.render(c, "error", status, errorData{Message: msg})
+	// The error page shares the base nav: a logged-in user must see
+	// "Log out", not "Log in". The cookie middleware puts the user
+	// id in the context, so its presence is the logged-in state.
+	_, loggedIn := UserIDFromContext(c)
+	h.render(c, "error", status, errorData{LoggedIn: loggedIn, Message: msg})
 }
 
 type loginData struct {
@@ -161,16 +165,39 @@ func (h *WebHandler) DoLogin(c *gin.Context) {
 	}
 	// HttpOnly so page JavaScript cannot read the token. The cookie
 	// lives as long as the token it carries, so the two expire
-	// together. Secure is off: local dev runs over plain HTTP; set
-	// it when the app runs behind TLS.
-	c.SetCookie(webTokenCookie, token, int(h.jwtTTL.Seconds()), "/", "", false, true)
+	// together. SameSite=Lax is the app-owned CSRF defence: a
+	// cross-site POST cannot carry this cookie. Secure follows the
+	// environment, not memory: in production (APP_ENV unset or
+	// anything but dev) the cookie is Secure, so it only travels
+	// over HTTPS; in dev it stays off, because local dev runs over
+	// plain HTTP. gin's SetCookie cannot set SameSite, so the
+	// cookie is written with net/http directly.
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     webTokenCookie,
+		Value:    token,
+		MaxAge:   int(h.jwtTTL.Seconds()),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   !h.dev,
+	})
 	c.Redirect(http.StatusSeeOther, "/")
 }
 
 // DoLogout clears the login cookie and sends the browser back to
-// the login page.
+// the login page. The clearing cookie carries the same SameSite
+// and Secure as the login cookie, or a Secure cookie would survive
+// the clear.
 func (h *WebHandler) DoLogout(c *gin.Context) {
-	c.SetCookie(webTokenCookie, "", -1, "/", "", false, true)
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     webTokenCookie,
+		Value:    "",
+		MaxAge:   -1,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   !h.dev,
+	})
 	c.Redirect(http.StatusSeeOther, "/login")
 }
 
@@ -210,7 +237,7 @@ func (h *WebHandler) ListTasksPage(c *gin.Context) {
 func (h *WebHandler) renderTaskList(c *gin.Context, ownerID uuid.UUID, data tasksData, status int) {
 	opts, err := parseListOptions(c)
 	if err != nil {
-		h.render(c, "error", http.StatusBadRequest, errorData{Message: err.Error()})
+		h.render(c, "error", http.StatusBadRequest, errorData{LoggedIn: data.LoggedIn, Message: err.Error()})
 		return
 	}
 	tasks, err := h.tasks.List(c.Request.Context(), ownerID, opts)
@@ -234,7 +261,16 @@ func (h *WebHandler) renderTaskList(c *gin.Context, ownerID uuid.UUID, data task
 	data.Limit = limit
 	data.Offset = opts.Offset
 	data.HasPrev = opts.Offset > 0
-	data.HasNext = len(tasks) == limit
+	// HasNext is true only when a next page really exists. A page
+	// that is exactly full (len == limit) proves nothing on its
+	// own, so probe one row past it; the probe is a read-only hint
+	// and a failed probe means "no next page", not a broken list.
+	data.HasNext = false
+	if len(tasks) == limit {
+		if next, err := h.tasks.List(c.Request.Context(), ownerID, model.ListOptions{Status: opts.Status, Limit: 1, Offset: opts.Offset + limit}); err == nil && len(next) > 0 {
+			data.HasNext = true
+		}
+	}
 	data.PrevOff = max(opts.Offset-limit, 0)
 	data.NextOff = opts.Offset + limit
 	h.render(c, "tasks", status, data)

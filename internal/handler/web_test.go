@@ -6,6 +6,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/mohebro/task-manager-backend/internal/model"
 	"github.com/mohebro/task-manager-backend/internal/service"
@@ -105,8 +107,42 @@ func TestWebLoginSuccessSetsCookie(t *testing.T) {
 	if !strings.Contains(cookie, "HttpOnly") {
 		t.Fatalf("login cookie must be HttpOnly, got %q", cookie)
 	}
+	if !strings.Contains(cookie, "SameSite=Lax") {
+		t.Fatalf("login cookie must be SameSite=Lax, got %q", cookie)
+	}
+	// The test engine signs with a 1h TTL, so Max-Age must be
+	// 3600: if main.go ever passes the wrong TTL, this catches it.
+	if !strings.Contains(cookie, "Max-Age=3600") {
+		t.Fatalf("login cookie Max-Age must be 3600 (the token TTL), got %q", cookie)
+	}
+	// The test engine runs in production mode (dev=false), so the
+	// cookie must be Secure.
+	if !strings.Contains(cookie, "Secure") {
+		t.Fatalf("login cookie must be Secure in production, got %q", cookie)
+	}
+	// The form values must reach the service, not just any login.
+	if svc.lastLoginInput.Email != "mohsen@example.com" || svc.lastLoginInput.Password != "password123" {
+		t.Fatalf("login must pass the form email/password to the service, got %+v", svc.lastLoginInput)
+	}
 	if strings.Contains(cookie, "tok-456") && strings.Contains(w.Body.String(), "tok-456") {
 		t.Fatal("login page body must not contain the token")
+	}
+}
+
+func TestWebLoginCookieNotSecureInDev(t *testing.T) {
+	// In dev the app runs over plain HTTP, so the cookie must not
+	// be Secure — a Secure cookie would never reach the browser.
+	svc := &fakeAuthService{loginUser: testUser(), loginToken: "tok-456"}
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, true)
+	w := doWebPostForm(t, r, "/login", url.Values{
+		"email":    {"mohsen@example.com"},
+		"password": {"password123"},
+	}, "")
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
+	}
+	if cookie := w.Header().Get("Set-Cookie"); strings.Contains(cookie, "Secure") {
+		t.Fatalf("login cookie must not be Secure in dev, got %q", cookie)
 	}
 }
 
@@ -145,6 +181,12 @@ func TestWebLogoutClearsCookie(t *testing.T) {
 	if !strings.Contains(cookie, webTokenCookie+"=") || !strings.Contains(cookie, "Max-Age=0") {
 		t.Fatalf("want cleared login cookie, got %q", cookie)
 	}
+	if !strings.Contains(cookie, "SameSite=Lax") {
+		t.Fatalf("cleared login cookie must be SameSite=Lax, got %q", cookie)
+	}
+	if !strings.Contains(cookie, "Secure") {
+		t.Fatalf("cleared login cookie must be Secure in production, got %q", cookie)
+	}
 }
 
 func TestWebListWithoutCookieRedirectsToLogin(t *testing.T) {
@@ -171,10 +213,13 @@ func TestWebListWithBadCookieRedirectsToLogin(t *testing.T) {
 }
 
 func TestWebListRendersTasks(t *testing.T) {
-	task := testTask()
+	// Six tasks: the fake paginates honestly, so offset 5 still
+	// has to yield the last one (testTask) for the body checks.
+	tasks := testTasks(5)
+	tasks = append(tasks, testTask())
 	svc := &fakeAuthService{parseID: testOwnerID}
-	tasks := &fakeTaskService{listTasks: []*model.Task{task}}
-	r := newWebTestEngine(t, svc, tasks, false)
+	fakeTasks := &fakeTaskService{listTasks: tasks}
+	r := newWebTestEngine(t, svc, fakeTasks, false)
 	w := doWebGet(t, r, "/?status=backlog&limit=10&offset=5", "good-token")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -185,12 +230,86 @@ func TestWebListRendersTasks(t *testing.T) {
 			t.Fatalf("list: want body to contain %q, got %s", want, body)
 		}
 	}
-	if tasks.lastOwner != testOwnerID {
-		t.Fatalf("owner = %v, want %v", tasks.lastOwner, testOwnerID)
+	if fakeTasks.lastOwner != testOwnerID {
+		t.Fatalf("owner = %v, want %v", fakeTasks.lastOwner, testOwnerID)
 	}
-	if tasks.lastListOpts.Status != "backlog" || tasks.lastListOpts.Limit != 10 || tasks.lastListOpts.Offset != 5 {
-		t.Fatalf("opts = %+v, want status backlog limit 10 offset 5", tasks.lastListOpts)
+	if fakeTasks.lastListOpts.Status != "backlog" || fakeTasks.lastListOpts.Limit != 10 || fakeTasks.lastListOpts.Offset != 5 {
+		t.Fatalf("opts = %+v, want status backlog limit 10 offset 5", fakeTasks.lastListOpts)
 	}
+}
+
+// testTasks builds n tasks with distinct titles, for pagination tests.
+func testTasks(n int) []*model.Task {
+	tasks := make([]*model.Task, 0, n)
+	for i := 1; i <= n; i++ {
+		task := testTask()
+		task.ID = uuid.MustParse(fmt.Sprintf("22222222-2222-2222-2222-2222222222%02d", i))
+		task.Title = fmt.Sprintf("Task %d", i)
+		tasks = append(tasks, task)
+	}
+	return tasks
+}
+
+func TestWebListEscapesTaskTitles(t *testing.T) {
+	// A task title is user input: it must come out escaped, never
+	// as live HTML. html/template escapes it, and this test locks
+	// that in — if anyone renders with template.HTML, it fails.
+	malicious := testTask()
+	malicious.Title = `<script>alert(1)</script>`
+	malicious.Description = `<img src=x onerror=alert(2)>`
+	svc := &fakeAuthService{parseID: testOwnerID}
+	tasks := &fakeTaskService{listTasks: []*model.Task{malicious}}
+	r := newWebTestEngine(t, svc, tasks, false)
+	w := doWebGet(t, r, "/", "good-token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "<script>") || strings.Contains(body, "<img") {
+		t.Fatalf("task title/description must be escaped, got %s", body)
+	}
+	if !strings.Contains(body, "&lt;script&gt;") || !strings.Contains(body, "&lt;img") {
+		t.Fatalf("want escaped title/description, got %s", body)
+	}
+}
+
+func TestWebListHasNext(t *testing.T) {
+	svc := &fakeAuthService{parseID: testOwnerID}
+
+	t.Run("exactly full page has no next link", func(t *testing.T) {
+		// Two tasks, limit 2: the page is exactly full, but there
+		// is no next page — the probe (limit 1, offset 2) proves it.
+		tasks := &fakeTaskService{listTasks: testTasks(2)}
+		r := newWebTestEngine(t, svc, tasks, false)
+		w := doWebGet(t, r, "/?limit=2", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "Next →") {
+			t.Fatalf("exactly full page must not link a next page, got %s", w.Body.String())
+		}
+		if len(tasks.listCalls) != 2 {
+			t.Fatalf("want 2 list calls (page + probe), got %+v", tasks.listCalls)
+		}
+		if probe := tasks.listCalls[1]; probe.Limit != 1 || probe.Offset != 2 {
+			t.Fatalf("probe = %+v, want limit 1 offset 2", probe)
+		}
+	})
+
+	t.Run("page with more behind it links next", func(t *testing.T) {
+		tasks := &fakeTaskService{listTasks: testTasks(3)}
+		r := newWebTestEngine(t, svc, tasks, false)
+		w := doWebGet(t, r, "/?limit=2", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "Next →") {
+			t.Fatalf("want next link, got %s", w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "offset=2") {
+			t.Fatalf("want next link to offset 2, got %s", w.Body.String())
+		}
+	})
 }
 
 func TestWebListEmpty(t *testing.T) {
@@ -202,6 +321,40 @@ func TestWebListEmpty(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "No tasks yet") {
 		t.Fatalf("want empty message, got %s", w.Body.String())
 	}
+}
+
+func TestWebErrorPageNavFollowsLoginState(t *testing.T) {
+	t.Run("logged-in user sees Log out on the error page", func(t *testing.T) {
+		svc := &fakeAuthService{parseID: testOwnerID}
+		tasks := &fakeTaskService{listErr: errBoom}
+		r := newWebTestEngine(t, svc, tasks, false)
+		w := doWebGet(t, r, "/", "good-token")
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "Log out") {
+			t.Fatalf("logged-in error page must offer Log out, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("logged-out user sees Log in on the error page", func(t *testing.T) {
+		svc := &fakeAuthService{loginErr: errBoom}
+		r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+		w := doWebPostForm(t, r, "/login", url.Values{
+			"email":    {"mohsen@example.com"},
+			"password": {"password123"},
+		}, "")
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, "Log in") {
+			t.Fatalf("logged-out error page must offer Log in, got %s", body)
+		}
+		if strings.Contains(body, "Log out") {
+			t.Fatalf("logged-out error page must not offer Log out, got %s", body)
+		}
+	})
 }
 
 func TestWebListInvalidStatus(t *testing.T) {
@@ -225,6 +378,10 @@ func TestWebListBadLimit(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "invalid limit") {
 		t.Fatalf("want limit error, got %s", w.Body.String())
+	}
+	// The error page is rendered for a logged-in user here.
+	if !strings.Contains(w.Body.String(), "Log out") {
+		t.Fatalf("logged-in error page must offer Log out, got %s", w.Body.String())
 	}
 }
 

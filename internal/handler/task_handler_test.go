@@ -23,10 +23,12 @@ import (
 type fakeTaskService struct {
 	createTask   *model.Task
 	createErr    error
+	createInput  model.CreateTaskInput
 	getTask      *model.Task
 	getErr       error
 	listTasks    []*model.Task
 	listErr      error
+	listCalls    []model.ListOptions
 	updateTask   *model.Task
 	updateErr    error
 	deleteErr    error
@@ -34,8 +36,9 @@ type fakeTaskService struct {
 	lastListOpts model.ListOptions
 }
 
-func (f *fakeTaskService) Create(_ context.Context, ownerID uuid.UUID, _ model.CreateTaskInput) (*model.Task, error) {
+func (f *fakeTaskService) Create(_ context.Context, ownerID uuid.UUID, input model.CreateTaskInput) (*model.Task, error) {
 	f.lastOwner = ownerID
+	f.createInput = input
 	return f.createTask, f.createErr
 }
 
@@ -47,7 +50,25 @@ func (f *fakeTaskService) Get(_ context.Context, ownerID, _ uuid.UUID) (*model.T
 func (f *fakeTaskService) List(_ context.Context, ownerID uuid.UUID, opts model.ListOptions) ([]*model.Task, error) {
 	f.lastOwner = ownerID
 	f.lastListOpts = opts
-	return f.listTasks, f.listErr
+	f.listCalls = append(f.listCalls, opts)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	// Paginate like the real repository: offset skips rows, limit
+	// caps the page. A non-positive limit means "no explicit cap",
+	// the way the handler's zero limit reaches the service.
+	tasks := f.listTasks
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+	if opts.Offset >= len(tasks) {
+		return []*model.Task{}, nil
+	}
+	tasks = tasks[opts.Offset:]
+	if opts.Limit > 0 && len(tasks) > opts.Limit {
+		tasks = tasks[:opts.Limit]
+	}
+	return tasks, nil
 }
 
 func (f *fakeTaskService) Update(_ context.Context, ownerID, _ uuid.UUID, _ model.UpdateTaskInput) (*model.Task, error) {

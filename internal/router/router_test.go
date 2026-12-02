@@ -78,6 +78,14 @@ func (f *fakeUserRepo) GetByID(_ context.Context, _ uuid.UUID) (*model.User, err
 	return nil, repository.ErrUserNotFound
 }
 
+func (f *fakeUserRepo) ListByEmailDomain(_ context.Context, _ string) ([]*model.User, error) {
+	return nil, nil
+}
+
+func (f *fakeUserRepo) Delete(_ context.Context, _ uuid.UUID) error {
+	return repository.ErrUserNotFound
+}
+
 // fakeTaskService returns one fixed task for every call.
 type fakeTaskService struct {
 	task *model.Task

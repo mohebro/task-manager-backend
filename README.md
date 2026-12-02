@@ -13,6 +13,9 @@ come after that, one step at a time.
 PR 7 adds the web UI, stage 1: a login page and a tasks list page,
 server-rendered Go templates in the same style as Hamdast's web
 app. Task detail/edit/delete pages come in later PRs.
+PR 8 adds a dev-only seed/unseed command for test data
+(three fake users and six tasks), plus two user-repository
+methods it needs (list by email domain, delete by id).
 
 ## Run locally
 
@@ -136,6 +139,28 @@ curl -X POST http://localhost:8080/auth/register \
   -d '{"name":"Mohsen","email":"mohsen@example.com","password":"password123"}'
 # open http://localhost:8080/ in the browser and log in
 ```
+
+## Seed data (dev only)
+
+For trying the app out, `seed` creates a fake team — three users
+and six tasks between them — and `unseed` removes them again:
+
+```bash
+# with docker compose up running:
+docker compose exec app ./server seed
+docker compose exec app ./server unseed
+# or locally (APP_ENV=dev in .env):
+go run ./cmd/server seed
+```
+
+Both commands refuse to run unless `APP_ENV=dev`, so seed data
+can never land in production by accident. The seed users are
+`ali@test.local`, `sara@test.local` and `kian@test.local`, all with
+the password `test1234`. Seeding twice is safe: users and tasks
+that already exist are skipped. `unseed` deletes every task owned
+by a `@test.local` user first, then the users themselves; tasks
+owned by anyone else are untouched (a seed user who was only the
+assignee just loses the assignee).
 
 ## API docs (Swagger)
 

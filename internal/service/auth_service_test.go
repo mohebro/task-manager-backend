@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +54,27 @@ func (f *fakeUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, er
 		return nil, repository.ErrUserNotFound
 	}
 	return user, nil
+}
+
+func (f *fakeUserRepo) ListByEmailDomain(_ context.Context, domain string) ([]*model.User, error) {
+	users := make([]*model.User, 0)
+	for _, user := range f.byEmail {
+		if strings.HasSuffix(user.Email, "@"+domain) {
+			users = append(users, user)
+		}
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i].Email < users[j].Email })
+	return users, nil
+}
+
+func (f *fakeUserRepo) Delete(_ context.Context, id uuid.UUID) error {
+	user, ok := f.byID[id]
+	if !ok {
+		return repository.ErrUserNotFound
+	}
+	delete(f.byID, id)
+	delete(f.byEmail, user.Email)
+	return nil
 }
 
 func TestRegisterAndLogin(t *testing.T) {

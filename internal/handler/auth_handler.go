@@ -123,6 +123,35 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	c.JSON(http.StatusOK, user.Public())
 }
 
+// ListUsers returns every user as public users (id, name, email),
+// for the web assignee dropdown. Logged-in only — the route sits
+// behind AuthMiddleware, and the user id is checked here like Me.
+//
+// @Summary List users
+// @Description Returns every user (id, name, email) for the assignee picker. No password hashes.
+// @Tags users
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {array} model.PublicUser
+// @Failure 401 {object} handler.ErrorResponse
+// @Router /users [get]
+func (h *AuthHandler) ListUsers(c *gin.Context) {
+	if _, ok := UserIDFromContext(c); !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	users, err := h.users.List(c.Request.Context())
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	out := make([]model.PublicUser, 0, len(users))
+	for _, user := range users {
+		out = append(out, user.Public())
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 func (h *AuthHandler) writeError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, repository.ErrEmailTaken):

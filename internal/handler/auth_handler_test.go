@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,15 @@ func (f *fakeUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, er
 	return user, nil
 }
 
+func (f *fakeUserRepo) List(_ context.Context) ([]*model.User, error) {
+	users := make([]*model.User, 0, len(f.byID))
+	for _, user := range f.byID {
+		users = append(users, user)
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i].Email < users[j].Email })
+	return users, nil
+}
+
 func (f *fakeUserRepo) ListByEmailDomain(_ context.Context, _ string) ([]*model.User, error) {
 	return nil, nil
 }
@@ -101,6 +111,8 @@ func newTestEngine(t *testing.T, svc *fakeAuthService, repo *fakeUserRepo, dev b
 	auth.POST("/register", h.Register)
 	auth.POST("/login", h.Login)
 	auth.GET("/me", AuthMiddleware(h.ParseToken), h.Me)
+	users := r.Group("/users", AuthMiddleware(h.ParseToken))
+	users.GET("", h.ListUsers)
 	return r
 }
 
@@ -224,6 +236,64 @@ func TestMe(t *testing.T) {
 		w := doRequest(t, r, http.MethodGet, "/auth/me", "", "good-token")
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", w.Code)
+		}
+	})
+}
+
+func TestListUsers(t *testing.T) {
+	ali := &model.User{
+		ID:        uuid.MustParse("11111111-1111-1111-1111-111111111111"),
+		Name:      "Ali",
+		Email:     "ali@test.local",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	sara := &model.User{
+		ID:        uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+		Name:      "Sara",
+		Email:     "sara@test.local",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	repo := &fakeUserRepo{byID: map[uuid.UUID]*model.User{ali.ID: ali, sara.ID: sara}}
+
+	t.Run("good token returns all users, email first, no password hash", func(t *testing.T) {
+		svc := &fakeAuthService{parseID: ali.ID}
+		r := newTestEngine(t, svc, repo, false)
+		w := doRequest(t, r, http.MethodGet, "/users", "", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		var got []model.PublicUser
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(got) != 2 || got[0].Email != "ali@test.local" || got[1].Email != "sara@test.local" {
+			t.Fatalf("users = %+v, want ali then sara", got)
+		}
+		if strings.Contains(w.Body.String(), "password_hash") {
+			t.Fatal("response leaks password_hash")
+		}
+	})
+
+	t.Run("no users returns an empty array, not null", func(t *testing.T) {
+		svc := &fakeAuthService{parseID: ali.ID}
+		r := newTestEngine(t, svc, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
+		w := doRequest(t, r, http.MethodGet, "/users", "", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if strings.TrimSpace(w.Body.String()) != "[]" {
+			t.Fatalf("body = %s, want []", w.Body.String())
+		}
+	})
+
+	t.Run("no token returns 401", func(t *testing.T) {
+		svc := &fakeAuthService{parseID: ali.ID}
+		r := newTestEngine(t, svc, repo, false)
+		w := doRequest(t, r, http.MethodGet, "/users", "", "")
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", w.Code)
 		}
 	})
 }

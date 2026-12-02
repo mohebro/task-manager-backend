@@ -1,7 +1,8 @@
-// TestPostgresUserRepositorySeedMethods runs the two user
-// repository methods the seed command needs against a real
-// Postgres. It is skipped unless TEST_DATABASE_URL is set, e.g.
-// in CI, where the workflow sets it to the Postgres service:
+// TestPostgresUserRepositorySeedMethods runs the user repository
+// methods the seed command (ListByEmailDomain, Delete) and
+// GET /users (List) need against a real Postgres. It is skipped
+// unless TEST_DATABASE_URL is set, e.g. in CI, where the workflow
+// sets it to the Postgres service:
 //
 //	TEST_DATABASE_URL=<redacted>
 //
@@ -56,6 +57,17 @@ func TestPostgresUserRepositorySeedMethods(t *testing.T) {
 		t.Fatalf("create real: %v", err)
 	}
 
+	all, err := users.List(ctx)
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("all users: %d, want 3", len(all))
+	}
+	if all[0].Email != "ali@test.local" || all[1].Email != "real@example.com" || all[2].Email != "sara@test.local" {
+		t.Fatalf("all users in order: %q, %q, %q", all[0].Email, all[1].Email, all[2].Email)
+	}
+
 	seeded, err := users.ListByEmailDomain(ctx, "test.local")
 	if err != nil {
 		t.Fatalf("list test.local: %v", err)
@@ -89,5 +101,13 @@ func TestPostgresUserRepositorySeedMethods(t *testing.T) {
 	}
 	if len(seeded) != 1 || seeded[0].ID != sara.ID {
 		t.Fatalf("test.local users after delete: %d, want 1 (sara)", len(seeded))
+	}
+
+	all, err = users.List(ctx)
+	if err != nil {
+		t.Fatalf("list all after delete: %v", err)
+	}
+	if len(all) != 2 || all[0].Email != "real@example.com" || all[1].Email != "sara@test.local" {
+		t.Fatalf("all users after delete: %d, want 2 (real, sara)", len(all))
 	}
 }

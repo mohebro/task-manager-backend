@@ -11,10 +11,10 @@ import (
 )
 
 // New builds the Gin engine with the auth, task and web routes
-// wired in. /health stays public; /auth/me and every /tasks route
-// need a Bearer token. The web pages (/login, / and /tasks/new)
-// use the login cookie instead — see handler.WebHandler — and the
-// static CSS lives at /static/style.css.
+// wired in. /health stays public; /auth/me, /users and every
+// /tasks route need a Bearer token. The web pages (/login, / and
+// /tasks/new) use the login cookie instead — see handler.WebHandler
+// — and the static CSS lives at /static/style.css.
 // API docs live at /swagger/index.html.
 //
 // gin.New (not gin.Default) is used on purpose: the default engine
@@ -34,6 +34,9 @@ func New(auth *handler.AuthHandler, tasks *handler.TaskHandler, web *handler.Web
 	authGroup.POST("/register", auth.Register)
 	authGroup.POST("/login", auth.Login)
 	authGroup.GET("/me", handler.AuthMiddleware(auth.ParseToken), auth.Me)
+
+	userGroup := r.Group("/users", handler.AuthMiddleware(auth.ParseToken))
+	userGroup.GET("", auth.ListUsers)
 
 	taskGroup := r.Group("/tasks", handler.AuthMiddleware(auth.ParseToken))
 	taskGroup.POST("", tasks.CreateTask)

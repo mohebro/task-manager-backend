@@ -16,6 +16,8 @@ app. Task detail/edit/delete pages come in later PRs.
 PR 8 adds a dev-only seed/unseed command for test data
 (three fake users and six tasks), plus two user-repository
 methods it needs (list by email domain, delete by id).
+PR 9 adds GET /users: every user (id, name, email — no password
+hash), logged-in only, for the web assignee dropdown.
 
 ## Run locally
 
@@ -52,6 +54,7 @@ psql "$DATABASE_URL" -f migrations/001_create_users.down.sql
 - `POST /auth/register` — `{"name","email","password"}` (password at least 8 chars) → 201 with `{"user","token"}`
 - `POST /auth/login` — `{"email","password"}` → 200 with `{"user","token"}`; wrong email or password both give 401 without saying which
 - `GET /auth/me` — needs `Authorization: Bearer <token>` → 200 with the user, no token needed in the body
+- `GET /users` — needs `Authorization: Bearer <token>` → 200 with every user (`id`, `name`, `email`), email first; the list the assignee dropdown is built from
 
 Test with curl (after `docker compose up`):
 

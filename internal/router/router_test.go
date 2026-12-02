@@ -78,6 +78,10 @@ func (f *fakeUserRepo) GetByID(_ context.Context, _ uuid.UUID) (*model.User, err
 	return nil, repository.ErrUserNotFound
 }
 
+func (f *fakeUserRepo) List(_ context.Context) ([]*model.User, error) {
+	return nil, nil
+}
+
 func (f *fakeUserRepo) ListByEmailDomain(_ context.Context, _ string) ([]*model.User, error) {
 	return nil, nil
 }
@@ -153,6 +157,29 @@ func doRouterRequest(t *testing.T, r *gin.Engine, method, path, body, token stri
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
+}
+
+func TestRouterUsersRequireAuth(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterRequest(t, r, http.MethodGet, "/users", "", "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (body %s)", w.Code, w.Body.String())
+	}
+}
+
+func TestRouterUsersWithToken(t *testing.T) {
+	r := newTestRouter(t)
+	w := doRouterRequest(t, r, http.MethodGet, "/users", "", "good-token")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var listed []model.PublicUser
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if listed == nil {
+		t.Fatalf("list is null, want an empty array")
+	}
 }
 
 func TestRouterTasksRequireAuth(t *testing.T) {

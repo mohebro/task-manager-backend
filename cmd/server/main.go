@@ -98,7 +98,7 @@ func main() {
 
 	// The web pages reuse the same services as the JSON API, so a
 	// web login and an API login sign the same token.
-	webHandler := handler.NewWebHandler(authService, taskService, logger, cfg.AppEnv == "dev", cfg.JWTTTL)
+	webHandler := handler.NewWebHandler(authService, taskService, users, logger, cfg.AppEnv == "dev", cfg.JWTTTL)
 
 	engine := router.New(authHandler, taskHandler, webHandler, logger)
 	logger.Info("listening", "port", cfg.HTTPPort, "env", cfg.AppEnv)

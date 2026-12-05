@@ -350,6 +350,28 @@ paths:
       summary: Update a task
       tags:
       - tasks
+  /users:
+    get:
+      description: Returns every user (id, name, email) for the assignee picker. No
+        password hashes.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.PublicUser'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List users
+      tags:
+      - users
 securityDefinitions:
   BearerAuth:
     description: 'How to use it: 1) call POST /auth/register or /auth/login and copy

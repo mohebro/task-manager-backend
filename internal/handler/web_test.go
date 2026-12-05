@@ -297,6 +297,32 @@ func TestWebListAssigneeDropdown(t *testing.T) {
 			t.Fatalf("Unassigned must not be selected when sara was chosen, got %s", body)
 		}
 	})
+
+	t.Run("users load error still renders the task list", func(t *testing.T) {
+		// A broken dropdown must not take the whole page
+		// down: the tasks render, the dropdown degrades
+		// to Unassigned only.
+		tasks := &fakeTaskService{listTasks: []*model.Task{testTask()}}
+		usersErr := &fakeUserRepo{byID: map[uuid.UUID]*model.User{ali.ID: ali}, listErr: errBoom}
+		r := newWebTestEngine(t, svc, tasks, usersErr, false)
+		w := doWebGet(t, r, "/", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			"Write the API",
+			`<select name="assignee_id">`,
+			`<option value="" selected>Unassigned</option>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("list: want body to contain %q, got %s", want, body)
+			}
+		}
+		if strings.Contains(body, "Ali (ali@test.local)") {
+			t.Fatalf("users failed to load, so no user option must appear, got %s", body)
+		}
+	})
 }
 
 // testTasks builds n tasks with distinct titles, for pagination tests.

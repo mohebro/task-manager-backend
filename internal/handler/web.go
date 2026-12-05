@@ -8,6 +8,7 @@
 package handler
 
 import (
+	"context"
 	"embed"
 	"errors"
 	"html/template"
@@ -48,14 +49,21 @@ func formatWebTime(t time.Time) string {
 	return t.Format("2006-01-02 15:04")
 }
 
+// userLister is the only user read the web pages need: the
+// assignee dropdown. A small local interface, like authService
+// and taskService, instead of the whole UserRepository.
+type userLister interface {
+	List(ctx context.Context) ([]*model.User, error)
+}
+
 // WebHandler serves the server-rendered pages. It reuses the same
 // auth and task services as the JSON API, so a web login and an API
 // login sign the same token and list the same tasks. The user
-// repository feeds the assignee dropdown on the task list page.
+// lister feeds the assignee dropdown on the task list page.
 type WebHandler struct {
 	auth  authService
 	tasks taskService
-	users repository.UserRepository
+	users userLister
 	// dev is true only when APP_ENV=dev. It decides whether a 500
 	// returns the exact error to the client. Never log or return
 	// passwords or tokens; the error here never contains them.
@@ -68,7 +76,7 @@ type WebHandler struct {
 	templates map[string]*template.Template
 }
 
-func NewWebHandler(auth authService, tasks taskService, users repository.UserRepository, logger *slog.Logger, dev bool, jwtTTL time.Duration) *WebHandler {
+func NewWebHandler(auth authService, tasks taskService, users userLister, logger *slog.Logger, dev bool, jwtTTL time.Duration) *WebHandler {
 	return &WebHandler{auth: auth, tasks: tasks, users: users, logger: logger, dev: dev, jwtTTL: jwtTTL, templates: loadWebTemplates()}
 }
 
@@ -260,8 +268,12 @@ func (h *WebHandler) renderTaskList(c *gin.Context, ownerID uuid.UUID, data task
 	}
 	users, err := h.users.List(c.Request.Context())
 	if err != nil {
-		h.renderError(c, err)
-		return
+		// The task list itself loaded fine; a broken
+		// dropdown must not take the whole page down.
+		// Log it and render with no user options
+		// (Unassigned only) instead of a 500.
+		h.logger.Error("load users for assignee dropdown", "error", err.Error())
+		users = nil
 	}
 	data.Users = make([]userOption, 0, len(users))
 	for _, user := range users {

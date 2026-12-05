@@ -53,7 +53,8 @@ func (f *fakeAuthService) ParseToken(_ string) (uuid.UUID, error) {
 
 // fakeUserRepo is an in-memory UserRepository for handler tests.
 type fakeUserRepo struct {
-	byID map[uuid.UUID]*model.User
+	byID    map[uuid.UUID]*model.User
+	listErr error
 }
 
 func (f *fakeUserRepo) Create(_ context.Context, user *model.User) (*model.User, error) {
@@ -73,6 +74,9 @@ func (f *fakeUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, er
 }
 
 func (f *fakeUserRepo) List(_ context.Context) ([]*model.User, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	users := make([]*model.User, 0, len(f.byID))
 	for _, user := range f.byID {
 		users = append(users, user)

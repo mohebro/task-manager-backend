@@ -18,6 +18,9 @@ PR 8 adds a dev-only seed/unseed command for test data
 methods it needs (list by email domain, delete by id).
 PR 9 adds GET /users: every user (id, name, email — no password
 hash), logged-in only, for the web assignee dropdown.
+PR 10 adds the assignee dropdown to the web create-task form:
+the assignee field becomes a select built from the user list
+("Name (email)"), with Unassigned for no assignee.
 
 ## Run locally
 

@@ -8,6 +8,7 @@
 package handler
 
 import (
+	"context"
 	"embed"
 	"errors"
 	"html/template"
@@ -48,12 +49,21 @@ func formatWebTime(t time.Time) string {
 	return t.Format("2006-01-02 15:04")
 }
 
+// userLister is the only user read the web pages need: the
+// assignee dropdown. A small local interface, like authService
+// and taskService, instead of the whole UserRepository.
+type userLister interface {
+	List(ctx context.Context) ([]*model.User, error)
+}
+
 // WebHandler serves the server-rendered pages. It reuses the same
 // auth and task services as the JSON API, so a web login and an API
-// login sign the same token and list the same tasks.
+// login sign the same token and list the same tasks. The user
+// lister feeds the assignee dropdown on the task list page.
 type WebHandler struct {
 	auth  authService
 	tasks taskService
+	users userLister
 	// dev is true only when APP_ENV=dev. It decides whether a 500
 	// returns the exact error to the client. Never log or return
 	// passwords or tokens; the error here never contains them.
@@ -66,8 +76,8 @@ type WebHandler struct {
 	templates map[string]*template.Template
 }
 
-func NewWebHandler(auth authService, tasks taskService, logger *slog.Logger, dev bool, jwtTTL time.Duration) *WebHandler {
-	return &WebHandler{auth: auth, tasks: tasks, logger: logger, dev: dev, jwtTTL: jwtTTL, templates: loadWebTemplates()}
+func NewWebHandler(auth authService, tasks taskService, users userLister, logger *slog.Logger, dev bool, jwtTTL time.Duration) *WebHandler {
+	return &WebHandler{auth: auth, tasks: tasks, users: users, logger: logger, dev: dev, jwtTTL: jwtTTL, templates: loadWebTemplates()}
 }
 
 func (h *WebHandler) render(c *gin.Context, page string, status int, data any) {
@@ -201,6 +211,14 @@ func (h *WebHandler) DoLogout(c *gin.Context) {
 	c.Redirect(http.StatusSeeOther, "/login")
 }
 
+// userOption is one assignee-dropdown option: the user id as the
+// form value, "Name (email)" as the label. Plain strings, so the
+// template never has to call methods on a UUID.
+type userOption struct {
+	ID    string
+	Label string
+}
+
 type tasksData struct {
 	LoggedIn bool
 	Tasks    []*model.Task
@@ -213,6 +231,9 @@ type tasksData struct {
 	PrevOff  int
 	NextOff  int
 	Error    string
+	// Users feeds the assignee dropdown: one option per user.
+	// Empty means no users to pick from.
+	Users []userOption
 	// Create form, kept raw so a failed submit does not lose it.
 	FormTitle    string
 	FormStatus   string
@@ -244,6 +265,20 @@ func (h *WebHandler) renderTaskList(c *gin.Context, ownerID uuid.UUID, data task
 	if err != nil {
 		h.renderError(c, err)
 		return
+	}
+	users, err := h.users.List(c.Request.Context())
+	if err != nil {
+		// The task list itself loaded fine; a broken
+		// dropdown must not take the whole page down.
+		// Log it and render with no user options
+		// (Unassigned only) instead of a 500.
+		h.logger.Error("load users for assignee dropdown", "error", err.Error())
+		users = nil
+	}
+	data.Users = make([]userOption, 0, len(users))
+	for _, user := range users {
+		pub := user.Public()
+		data.Users = append(data.Users, userOption{ID: pub.ID.String(), Label: pub.Name + " (" + pub.Email + ")"})
 	}
 	limit := opts.Limit
 	if limit == 0 {

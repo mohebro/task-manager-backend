@@ -25,10 +25,10 @@ import (
 // static CSS) around fakes. The stub token always parses to
 // testOwnerID when parseErr is nil, like the good-token case in
 // the auth middleware tests.
-func newWebTestEngine(t *testing.T, authSvc *fakeAuthService, taskSvc *fakeTaskService, dev bool) *gin.Engine {
+func newWebTestEngine(t *testing.T, authSvc *fakeAuthService, taskSvc *fakeTaskService, users *fakeUserRepo, dev bool) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	h := NewWebHandler(authSvc, taskSvc, discardLogger(), dev, time.Hour)
+	h := NewWebHandler(authSvc, taskSvc, users, discardLogger(), dev, time.Hour)
 	r := gin.New()
 	r.Use(RequestLogger(discardLogger()))
 	h.RegisterRoutes(r)
@@ -59,7 +59,7 @@ func doWebPostForm(t *testing.T, r *gin.Engine, path string, values url.Values, 
 }
 
 func TestWebLoginPageRenders(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/login", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -77,7 +77,7 @@ func TestWebLoginPageRenders(t *testing.T) {
 
 func TestWebLoginPageRedirectsWhenLoggedIn(t *testing.T) {
 	svc := &fakeAuthService{parseID: testOwnerID}
-	r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/login", "good-token")
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
@@ -89,7 +89,7 @@ func TestWebLoginPageRedirectsWhenLoggedIn(t *testing.T) {
 
 func TestWebLoginSuccessSetsCookie(t *testing.T) {
 	svc := &fakeAuthService{loginUser: testUser(), loginToken: "tok-456"}
-	r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/login", url.Values{
 		"email":    {"mohsen@example.com"},
 		"password": {"password123"},
@@ -133,7 +133,7 @@ func TestWebLoginCookieNotSecureInDev(t *testing.T) {
 	// In dev the app runs over plain HTTP, so the cookie must not
 	// be Secure — a Secure cookie would never reach the browser.
 	svc := &fakeAuthService{loginUser: testUser(), loginToken: "tok-456"}
-	r := newWebTestEngine(t, svc, &fakeTaskService{}, true)
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, true)
 	w := doWebPostForm(t, r, "/login", url.Values{
 		"email":    {"mohsen@example.com"},
 		"password": {"password123"},
@@ -148,7 +148,7 @@ func TestWebLoginCookieNotSecureInDev(t *testing.T) {
 
 func TestWebLoginBadCredentials(t *testing.T) {
 	svc := &fakeAuthService{loginErr: service.ErrInvalidCredentials}
-	r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/login", url.Values{
 		"email":    {"mohsen@example.com"},
 		"password": {"wrong"},
@@ -169,7 +169,7 @@ func TestWebLoginBadCredentials(t *testing.T) {
 }
 
 func TestWebLogoutClearsCookie(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/logout", url.Values{}, "good-token")
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
@@ -190,7 +190,7 @@ func TestWebLogoutClearsCookie(t *testing.T) {
 }
 
 func TestWebListWithoutCookieRedirectsToLogin(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/", "")
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
@@ -202,7 +202,7 @@ func TestWebListWithoutCookieRedirectsToLogin(t *testing.T) {
 
 func TestWebListWithBadCookieRedirectsToLogin(t *testing.T) {
 	svc := &fakeAuthService{parseErr: errors.New("bad token")}
-	r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/", "bad-token")
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303 (body %s)", w.Code, w.Body.String())
@@ -219,7 +219,7 @@ func TestWebListRendersTasks(t *testing.T) {
 	tasks = append(tasks, testTask())
 	svc := &fakeAuthService{parseID: testOwnerID}
 	fakeTasks := &fakeTaskService{listTasks: tasks}
-	r := newWebTestEngine(t, svc, fakeTasks, false)
+	r := newWebTestEngine(t, svc, fakeTasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/?status=backlog&limit=10&offset=5", "good-token")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -236,6 +236,93 @@ func TestWebListRendersTasks(t *testing.T) {
 	if fakeTasks.lastListOpts.Status != "backlog" || fakeTasks.lastListOpts.Limit != 10 || fakeTasks.lastListOpts.Offset != 5 {
 		t.Fatalf("opts = %+v, want status backlog limit 10 offset 5", fakeTasks.lastListOpts)
 	}
+}
+
+func TestWebListAssigneeDropdown(t *testing.T) {
+	ali := &model.User{
+		ID:        uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+		Name:      "Ali",
+		Email:     "ali@test.local",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	sara := &model.User{
+		ID:        uuid.MustParse("44444444-4444-4444-4444-444444444444"),
+		Name:      "Sara",
+		Email:     "sara@test.local",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	users := &fakeUserRepo{byID: map[uuid.UUID]*model.User{ali.ID: ali, sara.ID: sara}}
+	svc := &fakeAuthService{parseID: testOwnerID}
+
+	t.Run("list page shows a select with one option per user", func(t *testing.T) {
+		r := newWebTestEngine(t, svc, &fakeTaskService{}, users, false)
+		w := doWebGet(t, r, "/", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			`<select name="assignee_id">`,
+			`<option value="" selected>Unassigned</option>`,
+			`<option value="33333333-3333-3333-3333-333333333333" >Ali (ali@test.local)</option>`,
+			`<option value="44444444-4444-4444-4444-444444444444" >Sara (sara@test.local)</option>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("list: want body to contain %q, got %s", want, body)
+			}
+		}
+		if strings.Contains(body, `type="text" name="assignee_id"`) {
+			t.Fatalf("assignee must be a select now, not a text input: %s", body)
+		}
+	})
+
+	t.Run("failed submit keeps the chosen assignee selected", func(t *testing.T) {
+		tasks := &fakeTaskService{createErr: service.ErrInvalidTaskTitle}
+		r := newWebTestEngine(t, svc, tasks, users, false)
+		w := doWebPostForm(t, r, "/tasks/new", url.Values{
+			"title":       {"   "},
+			"status":      {"todo"},
+			"assignee_id": {"44444444-4444-4444-4444-444444444444"},
+		}, "good-token")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, `<option value="44444444-4444-4444-4444-444444444444" selected>Sara (sara@test.local)</option>`) {
+			t.Fatalf("want sara selected after failed submit, got %s", body)
+		}
+		if strings.Contains(body, `<option value="" selected>Unassigned</option>`) {
+			t.Fatalf("Unassigned must not be selected when sara was chosen, got %s", body)
+		}
+	})
+
+	t.Run("users load error still renders the task list", func(t *testing.T) {
+		// A broken dropdown must not take the whole page
+		// down: the tasks render, the dropdown degrades
+		// to Unassigned only.
+		tasks := &fakeTaskService{listTasks: []*model.Task{testTask()}}
+		usersErr := &fakeUserRepo{byID: map[uuid.UUID]*model.User{ali.ID: ali}, listErr: errBoom}
+		r := newWebTestEngine(t, svc, tasks, usersErr, false)
+		w := doWebGet(t, r, "/", "good-token")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			"Write the API",
+			`<select name="assignee_id">`,
+			`<option value="" selected>Unassigned</option>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("list: want body to contain %q, got %s", want, body)
+			}
+		}
+		if strings.Contains(body, "Ali (ali@test.local)") {
+			t.Fatalf("users failed to load, so no user option must appear, got %s", body)
+		}
+	})
 }
 
 // testTasks builds n tasks with distinct titles, for pagination tests.
@@ -259,7 +346,7 @@ func TestWebListEscapesTaskTitles(t *testing.T) {
 	malicious.Description = `<img src=x onerror=alert(2)>`
 	svc := &fakeAuthService{parseID: testOwnerID}
 	tasks := &fakeTaskService{listTasks: []*model.Task{malicious}}
-	r := newWebTestEngine(t, svc, tasks, false)
+	r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/", "good-token")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -280,7 +367,7 @@ func TestWebListHasNext(t *testing.T) {
 		// Two tasks, limit 2: the page is exactly full, but there
 		// is no next page — the probe (limit 1, offset 2) proves it.
 		tasks := &fakeTaskService{listTasks: testTasks(2)}
-		r := newWebTestEngine(t, svc, tasks, false)
+		r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 		w := doWebGet(t, r, "/?limit=2", "good-token")
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -298,7 +385,7 @@ func TestWebListHasNext(t *testing.T) {
 
 	t.Run("page with more behind it links next", func(t *testing.T) {
 		tasks := &fakeTaskService{listTasks: testTasks(3)}
-		r := newWebTestEngine(t, svc, tasks, false)
+		r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 		w := doWebGet(t, r, "/?limit=2", "good-token")
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -313,7 +400,7 @@ func TestWebListHasNext(t *testing.T) {
 }
 
 func TestWebListEmpty(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/", "good-token")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -327,7 +414,7 @@ func TestWebErrorPageNavFollowsLoginState(t *testing.T) {
 	t.Run("logged-in user sees Log out on the error page", func(t *testing.T) {
 		svc := &fakeAuthService{parseID: testOwnerID}
 		tasks := &fakeTaskService{listErr: errBoom}
-		r := newWebTestEngine(t, svc, tasks, false)
+		r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 		w := doWebGet(t, r, "/", "good-token")
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
@@ -339,7 +426,7 @@ func TestWebErrorPageNavFollowsLoginState(t *testing.T) {
 
 	t.Run("logged-out user sees Log in on the error page", func(t *testing.T) {
 		svc := &fakeAuthService{loginErr: errBoom}
-		r := newWebTestEngine(t, svc, &fakeTaskService{}, false)
+		r := newWebTestEngine(t, svc, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 		w := doWebPostForm(t, r, "/login", url.Values{
 			"email":    {"mohsen@example.com"},
 			"password": {"password123"},
@@ -360,7 +447,7 @@ func TestWebErrorPageNavFollowsLoginState(t *testing.T) {
 func TestWebListInvalidStatus(t *testing.T) {
 	svc := &fakeAuthService{parseID: testOwnerID}
 	tasks := &fakeTaskService{listErr: service.ErrInvalidTaskStatus}
-	r := newWebTestEngine(t, svc, tasks, false)
+	r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/?status=blocked", "good-token")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
@@ -371,7 +458,7 @@ func TestWebListInvalidStatus(t *testing.T) {
 }
 
 func TestWebListBadLimit(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/?limit=abc", "good-token")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
@@ -390,7 +477,7 @@ func TestWebCreateTaskForm(t *testing.T) {
 	assigneeID := "33333333-3333-3333-3333-333333333333"
 	svc := &fakeAuthService{parseID: testOwnerID}
 	tasks := &fakeTaskService{createTask: task}
-	r := newWebTestEngine(t, svc, tasks, false)
+	r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/tasks/new", url.Values{
 		"title":       {"Write the API"},
 		"status":      {"todo"},
@@ -416,7 +503,7 @@ func TestWebCreateTaskForm(t *testing.T) {
 func TestWebCreateTaskValidation(t *testing.T) {
 	svc := &fakeAuthService{parseID: testOwnerID}
 	tasks := &fakeTaskService{createErr: service.ErrInvalidTaskTitle}
-	r := newWebTestEngine(t, svc, tasks, false)
+	r := newWebTestEngine(t, svc, tasks, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/tasks/new", url.Values{
 		"title":  {"   "},
 		"status": {"todo"},
@@ -434,7 +521,7 @@ func TestWebCreateTaskValidation(t *testing.T) {
 }
 
 func TestWebCreateTaskBadAssignee(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{parseID: testOwnerID}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebPostForm(t, r, "/tasks/new", url.Values{
 		"title":       {"Write the API"},
 		"status":      {"todo"},
@@ -449,7 +536,7 @@ func TestWebCreateTaskBadAssignee(t *testing.T) {
 }
 
 func TestWebStaticCSS(t *testing.T) {
-	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, false)
+	r := newWebTestEngine(t, &fakeAuthService{}, &fakeTaskService{}, &fakeUserRepo{byID: map[uuid.UUID]*model.User{}}, false)
 	w := doWebGet(t, r, "/static/style.css", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("css: want 200, got %d", w.Code)

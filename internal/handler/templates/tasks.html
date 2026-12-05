@@ -14,8 +14,13 @@
       {{end}}
     </select>
   </label>
-  <label>Assignee user id (optional)
-    <input type="text" name="assignee_id" value="{{.FormAssignee}}" placeholder="00000000-0000-0000-0000-000000000000">
+  <label>Assignee (optional)
+    <select name="assignee_id">
+      <option value="" {{if eq $.FormAssignee ""}}selected{{end}}>Unassigned</option>
+      {{range .Users}}
+      <option value="{{.ID}}" {{if eq $.FormAssignee .ID}}selected{{end}}>{{.Label}}</option>
+      {{end}}
+    </select>
   </label>
   <button type="submit">Add task</button>
 </form>

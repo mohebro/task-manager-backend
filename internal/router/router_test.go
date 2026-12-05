@@ -137,7 +137,7 @@ func newTestRouterWithLogin(t *testing.T, loginToken string, loginErr error) *gi
 		Status:  model.StatusBacklog,
 	}
 	tasks := handler.NewTaskHandler(&fakeTaskService{task: task}, logger, false)
-	web := handler.NewWebHandler(authSvc, &fakeTaskService{task: task}, logger, false, time.Hour)
+	web := handler.NewWebHandler(authSvc, &fakeTaskService{task: task}, &fakeUserRepo{}, logger, false, time.Hour)
 	return router.New(auth, tasks, web, logger)
 }
 
